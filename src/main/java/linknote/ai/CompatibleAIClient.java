@@ -44,10 +44,18 @@ public final class CompatibleAIClient implements AIClient {
 
     @Override
     public CompletableFuture<String> complete(String prompt, int maxTokens) {
+        return complete("", prompt, maxTokens);
+    }
+
+    @Override
+    public CompletableFuture<String> complete(String instructions, String prompt, int maxTokens) {
         final String payload;
         try {
+            var user = Map.of("role", "user", "content", prompt);
+            var messages = instructions.isEmpty() ? List.of(user)
+                    : List.of(Map.of("role", "system", "content", instructions), user);
             payload = JSON.writeValueAsString(Map.of("model", model, "max_tokens", maxTokens,
-                    "stream", false, "messages", List.of(Map.of("role", "user", "content", prompt))));
+                    "stream", false, "messages", messages));
         } catch (JsonProcessingException problem) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("无法编码 AI 请求。"));
         }

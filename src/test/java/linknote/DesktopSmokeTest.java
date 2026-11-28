@@ -38,6 +38,7 @@ import org.w3c.dom.events.EventTarget;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -239,6 +240,10 @@ class DesktopSmokeTest {
             verifyEditorCodeCompletion();
             verifyCustomCompletion();
             verifyAIFlows();
+            verifyFormulaCompletion();
+            if (Boolean.getBoolean("linknote.liveFormula")) {
+                verifyLiveFormulaCompletion();
+            }
         } finally {
             Platform.exit();
         }
@@ -602,6 +607,19 @@ class DesktopSmokeTest {
 
     private record AIRequest(String prompt, CompletableFuture<String> answer) { }
 
+    private LinkNoteApp controlledAI(LinkedBlockingQueue<AIRequest> requests) {
+        return new LinkNoteApp(ignored -> (prompt, limit) -> {
+            var delayed = new CompletableFuture<String>() {
+                @Override
+                public boolean cancel(boolean interrupt) {
+                    return false;
+                }
+            };
+            requests.add(new AIRequest(prompt, delayed));
+            return delayed;
+        }, true, testWordFile());
+    }
+
     private void verifyAIFlows() throws Exception {
         Path folder = Files.createDirectory(vault.resolve("paper-ai"));
         var repository = new MarkdownNoteRepository(folder);
@@ -614,16 +632,7 @@ class DesktopSmokeTest {
         String paperBody = "个人阅读笔记，引用 [[阅读清单]]。";
         repository.save(paper, paper.title(), paperBody, manual);
         var requests = new LinkedBlockingQueue<AIRequest>();
-        var app = new LinkNoteApp(ignored -> (prompt, limit) -> {
-            var delayed = new CompletableFuture<String>() {
-                @Override
-                public boolean cancel(boolean interrupt) {
-                    return false;
-                }
-            };
-            requests.add(new AIRequest(prompt, delayed));
-            return delayed;
-        }, true, testWordFile());
+        var app = controlledAI(requests);
         Stage stage = onFx(() -> launch(app));
         AIPanel reading = onFx(() -> {
             app.openFile(note.path());
@@ -867,6 +876,205 @@ class DesktopSmokeTest {
         var request = requests.poll(5, TimeUnit.SECONDS);
         assertNotNull(request, "应该从 AI 面板提交一次请求");
         return request;
+    }
+
+    private static final String FORMULA_REPLY = "{\"status\":\"ok\",\"insert\":\"^2\"}";
+
+    private void verifyFormulaCompletion() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("公式补全"));
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("分式");
+        var other = repository.create("另一页");
+        String body = "SYNTHETIC_NEVER_SEND\n\n分式 $\\frac{a}{b}$ 及后续正文。\n";
+        repository.save(note, note.title(), body);
+        var requests = new LinkedBlockingQueue<AIRequest>();
+        var app = controlledAI(requests);
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            return window;
+        });
+        int caret = body.indexOf("{a") + 2;
+        onFx(() -> {
+            editor(stage).positionCaret(0);
+            var dismissed = answerDialog("确定", dialog -> assertEquals("请将光标放进公式", dialog.getHeaderText()));
+            ((MenuButton) stage.getScene().lookup("#ai-menu")).getItems().get(3).fire();
+            dismissed.join();
+            return null;
+        });
+        var panel = onFx(() -> {
+            editor(stage).positionCaret(caret);
+            var dialog = openAIPanel(stage, 3);
+            assertEquals("\\frac{a", textArea(dialog, "#ai-formula-left").getText());
+            assertEquals("}{b}", textArea(dialog, "#ai-formula-right").getText());
+            assertTrue(textArea(dialog, "#ai-material").getText().isEmpty());
+            button(dialog, "#ai-help").fire();
+            var help = visibleHelp();
+            assertEquals(HelpWindow.Topic.FORMULA, activeHelpTopic(help));
+            help.close();
+            assertTrue(requests.isEmpty());
+            textArea(dialog, "#ai-material").setText("分子为 a 的平方");
+            button(dialog, "#ai-send").fire();
+            return dialog;
+        });
+        var request = takeRequest(requests);
+        assertTrue(request.prompt().contains("分子为 a 的平方"));
+        assertFalse(request.prompt().contains("SYNTHETIC_NEVER_SEND"));
+        request.answer().complete(FORMULA_REPLY);
+        await(() -> onFx(() -> !button(panel, "#ai-adopt").isDisabled()));
+        String after = body.substring(0, caret) + "^2" + body.substring(caret);
+        onFx(() -> {
+            assertEquals("\\frac{a^2}{b}", textArea(panel, "#ai-formula-source").getText());
+            assertEquals("\\frac{a^2}{b}", renderedText(panel, "#ai-formula-preview", ".katex annotation"));
+            button(panel, "#ai-adopt").fire();
+            assertEquals(after, editor(stage).getText());
+            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("已插入草稿"));
+            return null;
+        });
+        assertEquals(body, repository.read(note.path()).body());
+        onFx(() -> {
+            button(stage, "#save-button").fire();
+            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().startsWith("已保存"));
+            return null;
+        });
+        assertEquals(after, repository.read(note.path()).body());
+
+        for (int change = 0; change < 3; change++) {
+            var stale = requestFormula(stage, caret);
+            var late = takeRequest(requests);
+            int action = change;
+            onFx(() -> {
+                if (action == 0) {
+                    editor(stage).appendText("临时修改");
+                    editor(stage).setText(after);
+                } else if (action == 1) {
+                    editor(stage).positionCaret(caret + 1);
+                    editor(stage).positionCaret(caret);
+                } else {
+                    app.openFile(other.path());
+                    app.openFile(note.path());
+                }
+                assertTrue(aiStatus(stale).contains("目标已变化"));
+                return null;
+            });
+            assertTrue(late.answer().complete(FORMULA_REPLY));
+            onFx(() -> {
+                assertTrue(button(stale, "#ai-adopt") == null || button(stale, "#ai-adopt").isDisabled());
+                assertEquals(after, editor(stage).getText());
+                stale.close();
+                return null;
+            });
+        }
+
+        var invalid = requestFormula(stage, caret);
+        takeRequest(requests).answer().complete("{\"status\":\"ok\",\"insert\":\"{\"}");
+        await(() -> onFx(() -> aiStatus(invalid).contains("无法渲染")));
+        onFx(() -> {
+            assertTrue(button(invalid, "#ai-adopt").isDisabled());
+            invalid.close();
+            return null;
+        });
+        var cancelled = requestFormula(stage, caret);
+        var pending = takeRequest(requests);
+        onFx(() -> {
+            button(cancelled, "#ai-cancel").fire();
+            return null;
+        });
+        assertTrue(pending.answer().complete(FORMULA_REPLY));
+        onFx(() -> {
+            assertTrue(aiStatus(cancelled).contains("已取消"));
+            cancelled.close();
+            return null;
+        });
+        var timedOut = requestFormula(stage, caret);
+        takeRequest(requests).answer().completeExceptionally(new HttpTimeoutException("mock timeout"));
+        await(() -> onFx(() -> aiStatus(timedOut).contains("超时")));
+        onFx(() -> {
+            assertTrue(aiStatus(timedOut).startsWith("Mock"));
+            assertEquals(after, editor(stage).getText());
+            assertTrue(button(stage, "#save-button").isDisabled());
+            stage.close();
+            return null;
+        });
+        assertEquals(after, repository.read(note.path()).body());
+    }
+
+    private static AIPanel requestFormula(Stage stage, int caret) throws Exception {
+        return onFx(() -> {
+            editor(stage).positionCaret(caret);
+            var panel = openAIPanel(stage, 3);
+            button(panel, "#ai-send").fire();
+            return panel;
+        });
+    }
+
+    private void verifyLiveFormulaCompletion() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("合成公式材料"));
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("公式接口实测");
+        var app = testApp();
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            return window;
+        });
+        String inline = "行内 $\\frac{a│}{b}$，分子为 a 的平方。";
+        String display = "\n\n$$\nx^2+y^2=│\n$$\n";
+        liveFormula(stage, inline, "分子用 a 的平方，分母 b 保持不变。", "\\frac{a^2}{b}");
+        String firstSaved = repository.read(note.path()).body();
+        liveFormula(stage, firstSaved + display, "勾股定理，斜边用 z 表示。", "x^2+y^2=z^2");
+        String saved = repository.read(note.path()).body();
+        onFx(() -> {
+            stage.close();
+            return null;
+        });
+        var receiver = testApp();
+        Stage reopened = onFx(() -> {
+            var window = launch(receiver);
+            receiver.openFile(note.path());
+            return window;
+        });
+        await(() -> onFx(() -> renderedText(reopened, "#note-preview", ".math-inline .katex annotation").contains("\\frac")
+                && renderedText(reopened, "#note-preview", ".math-display .katex annotation").contains("z")));
+        onFx(() -> {
+            assertEquals(saved, editor(reopened).getText());
+            reopened.close();
+            return null;
+        });
+    }
+
+    private static void liveFormula(Stage stage, String marked, String context, String expected) throws Exception {
+        var panel = onFx(() -> {
+            placeCaret(editor(stage), marked);
+            var dialog = openAIPanel(stage, 3);
+            assertEquals("真实 API", ((ComboBox<?>) dialog.getScene().lookup("#ai-mode")).getValue());
+            textArea(dialog, "#ai-material").setText(context);
+            button(dialog, "#ai-send").fire();
+            return dialog;
+        });
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(36);
+        while (System.nanoTime() < deadline && onFx(() ->
+                aiStatus(panel).contains("等待模型") || aiStatus(panel).contains("正在验证"))) {
+            Thread.sleep(80);
+        }
+        onFx(() -> {
+            assertNotNull(button(panel, "#ai-adopt"), aiStatus(panel));
+            assertFalse(button(panel, "#ai-adopt").isDisabled(), aiStatus(panel));
+            String combined = textArea(panel, "#ai-formula-source").getText().replaceAll("\\s+", "")
+                    .replace("^{2}", "^2");
+            assertEquals(expected, combined);
+            button(panel, "#ai-adopt").fire();
+            button(stage, "#save-button").fire();
+            return null;
+        });
+    }
+
+    private static String aiStatus(AIPanel panel) {
+        return ((Label) panel.getScene().lookup("#ai-status")).getText();
     }
 
     private static AIPanel openAIPanel(Stage owner, int item) {

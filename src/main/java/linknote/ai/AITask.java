@@ -5,6 +5,10 @@ public interface AITask<R> {
 
     String prompt();
 
+    default String instructions() {
+        return "";
+    }
+
     int maxTokens();
 
     R parse(String answer);

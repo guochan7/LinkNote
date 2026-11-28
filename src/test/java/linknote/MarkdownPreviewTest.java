@@ -15,6 +15,26 @@ class MarkdownPreviewTest {
     private final MarkdownPreview preview = new MarkdownPreview();
 
     @Test
+    void locatesOnlyRealFormulaSourceRangesIncludingMultilineDisplay() {
+        String source = "前文 $x^2+y^2=$ 后文\n\n$$\n\\frac{a}{b}\n$$\n\n"
+                + "\u0060$ignored_inline$\u0060\n\n~~~md\n$ignored_block$\n~~~\n\n未闭合 $open";
+        int inlineStart = source.indexOf("x^2");
+        int inlineEnd = source.indexOf("=$") + 1;
+        assertEquals(new MarkdownPreview.FormulaRange(inlineStart, inlineEnd, false),
+                preview.formulaAt(source, inlineEnd).orElseThrow());
+        assertTrue(preview.formulaAt(source, inlineStart - 1).isEmpty());
+
+        int displayStart = source.indexOf("$$") + 2;
+        int displayEnd = source.indexOf("\n$$", displayStart) + 1;
+        var display = preview.formulaAt(source, source.indexOf("{a") + 2).orElseThrow();
+        assertEquals(new MarkdownPreview.FormulaRange(displayStart, displayEnd, true), display);
+        assertEquals("\n\\frac{a}{b}\n", source.substring(display.start(), display.end()));
+        assertTrue(preview.formulaAt(source, source.indexOf("ignored_inline") + 1).isEmpty());
+        assertTrue(preview.formulaAt(source, source.indexOf("ignored_block") + 1).isEmpty());
+        assertTrue(preview.formulaAt(source, source.length()).isEmpty());
+    }
+
+    @Test
     void rendersMarkdownAndCreatesALocalLinkOnlyForPlainWikiLinks() {
         String markdown = "# 标题\n\n- 了解 [[缓存局部性]]\n\n"
                 + "```text\n[[code block]]\n```\n\n"

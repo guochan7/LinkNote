@@ -114,6 +114,7 @@ public final class LinkNoteApp extends Application {
     private long vaultSession;
     private long indexGeneration;
     private long editRevision;
+    private long formulaLocationRevision;
     private Note currentNote;
     private boolean populating;
     private boolean folderBlocked;
@@ -153,6 +154,8 @@ public final class LinkNoteApp extends Application {
                 previewDelay.playFromStart();
             }
         });
+        editor.caretPositionProperty().addListener((property, before, after) -> formulaLocationChanged());
+        editor.selectionProperty().addListener((property, before, after) -> formulaLocationChanged());
         notes.getSelectionModel().selectedItemProperty().addListener((property, oldResult, result) -> {
             if (!populating && result != null) {
                 openNote(result.note());
@@ -203,7 +206,9 @@ public final class LinkNoteApp extends Application {
         extractItem.setOnAction(event -> openAI(true));
         sourcesItem = new MenuItem("查看与核验来源");
         sourcesItem.setOnAction(event -> showPaperSources());
-        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem);
+        var completeFormula = new MenuItem("补全当前公式");
+        completeFormula.setOnAction(event -> openFormulaCompletion());
+        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem, completeFormula);
         aiMenu.setId("ai-menu");
         aiMenu.setDisable(true);
         var insertImage = new MenuItem("插入图片");
@@ -773,6 +778,11 @@ public final class LinkNoteApp extends Application {
         }
     }
 
+    private void formulaLocationChanged() {
+        formulaLocationRevision++;
+        notifyAIOfChange();
+    }
+
     private void refreshDraftStatus() {
         if (!populating && currentNote != null && !folderBlocked) {
             boolean dirty = isDirty();
@@ -852,6 +862,46 @@ public final class LinkNoteApp extends Application {
                 () -> matches(snapshot),
                 (selected, scope, append, mock) -> saveExtraction(snapshot, paperDraft, selected, scope, append, mock),
                 makeMock, preferMock, () -> showHelp(paper ? HelpWindow.Topic.PAPER : HelpWindow.Topic.READING));
+        aiPanel.show();
+    }
+
+    private void openFormulaCompletion() {
+        if (currentNote == null || folderBlocked) {
+            return;
+        }
+        String document = editor.getText();
+        int caret = editor.getCaretPosition();
+        var target = markdown.formulaAt(document, caret);
+        if (target.isEmpty()) {
+            showMessage("请将光标放进公式", "在 $...$ 或 $$...$$ 内放置光标，再点击「补全当前公式」。");
+            return;
+        }
+        var formula = target.get();
+        var selection = editor.getSelection();
+        var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
+                currentNote.isPaper() ? paperEditor.snapshot() : List.of(), selection.getStart(), selection.getEnd());
+        long location = formulaLocationRevision;
+        String left = document.substring(formula.start(), caret);
+        String right = document.substring(caret, formula.end());
+        var input = new AIPanel.FormulaInput(left, right, formula.display(), (suggestion, mock) -> {
+            if (!matches(snapshot) || location != formulaLocationRevision
+                    || !markdown.formulaAt(editor.getText(), editor.getCaretPosition()).equals(target)) {
+                throw new IOException("公式目标已变化，请重新发起补全。");
+            }
+            if (!repository.read(currentNote.path()).fingerprint().equals(snapshot.diskFingerprint())) {
+                throw new IOException("磁盘上的笔记已修改，请重新打开笔记后再补全。");
+            }
+            editor.insertText(caret, suggestion);
+            editor.requestFocus();
+            status.setText((mock ? "Mock · " : "") + "已插入草稿 · 请手动保存");
+        });
+        if (aiPanel != null) {
+            aiPanel.close();
+        }
+        String range = formula.display() ? "独立公式" : "行内公式";
+        aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), "", range, null),
+                () -> matches(snapshot) && location == formulaLocationRevision,
+                input, makeMock, preferMock, () -> showHelp(HelpWindow.Topic.FORMULA));
         aiPanel.show();
     }
 

@@ -29,10 +29,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class MarkdownPreview {
+    public record FormulaRange(int start, int end, boolean display) { }
+
     private static final Pattern HTML_TAG = Pattern.compile("<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?=\\s|/?>)");
     private static final Set<String> VOID_TAGS = Set.of("area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr");
@@ -101,6 +104,19 @@ public final class MarkdownPreview {
             }
         }
         return false;
+    }
+
+    public Optional<FormulaRange> formulaAt(String markdown, int caret) {
+        for (var node : parse(markdown).getDescendants()) {
+            if (node instanceof MathSyntax.Formula formula) {
+                int start = formula.source.getStartOffset();
+                int end = formula.source.getEndOffset();
+                if (caret >= start && caret <= end && markdown.substring(start, end).contentEquals(formula.source)) {
+                    return Optional.of(new FormulaRange(start, end, formula.display));
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static boolean insideImage(com.vladsch.flexmark.util.ast.Node node) {
