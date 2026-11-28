@@ -19,6 +19,7 @@ import com.vladsch.flexmark.util.ast.Block;
 import com.vladsch.flexmark.util.ast.Document;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import linknote.links.WikiReference;
+import linknote.model.MarkdownImageReference;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -68,6 +69,35 @@ public final class MarkdownPreview {
             }
         }
         return List.copyOf(references);
+    }
+
+    public List<MarkdownImageReference> imageReferences(String markdown) {
+        var document = parse(markdown);
+        var references = new ArrayList<MarkdownImageReference>();
+        for (var node : document.getDescendants()) {
+            if (node instanceof Image image && !insideImage(image)) {
+                var url = image.getUrl();
+                references.add(new MarkdownImageReference(url.unescape(), url.getStartOffset(),
+                        url.getEndOffset(), "", ""));
+            } else if (node instanceof ImageRef image && !insideImage(image)) {
+                var definition = image.getReferenceNode(document);
+                String destination = definition == null ? "" : definition.getUrl().unescape();
+                String title = definition == null || definition.getTitleOpeningMarker().isEmpty() ? "" :
+                        " " + definition.getTitleOpeningMarker() + definition.getTitle() + definition.getTitleClosingMarker();
+                references.add(new MarkdownImageReference(destination, image.getStartOffset(), image.getEndOffset(),
+                        "![" + image.getText() + "](", title + ")"));
+            }
+        }
+        return List.copyOf(references);
+    }
+
+    private static boolean insideImage(com.vladsch.flexmark.util.ast.Node node) {
+        for (var ancestor = node.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
+            if (ancestor instanceof Image || ancestor instanceof ImageRef || ancestor instanceof WikiImage) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String render(String markdown) {
@@ -184,10 +214,10 @@ public final class MarkdownPreview {
                     new NodeRenderingHandler<>(MathSyntax.Formula.class, this::formula),
                     new NodeRenderingHandler<>(WikiImage.class, (node, context, html) -> html.text(node.getChars())),
                     new NodeRenderingHandler<>(Image.class,
-                            (node, context, html) -> image(node.getText().toString(), node.getUrl().unescape(), html)),
+                            (node, context, html) -> image(node.getText().unescape(), node.getUrl().unescape(), html)),
                     new NodeRenderingHandler<>(ImageRef.class, (node, context, html) -> {
                         var reference = node.getReferenceNode(context.getDocument());
-                        image(node.getText().toString(), reference == null ? "" : reference.getUrl().unescape(), html);
+                        image(node.getText().unescape(), reference == null ? "" : reference.getUrl().unescape(), html);
                     }));
         }
 
@@ -201,7 +231,8 @@ public final class MarkdownPreview {
                 html.attr("alt", alt).attr("src", dataUri).withAttr().tagVoid("img");
             } catch (IOException problem) {
                 html.attr("class", "image-unavailable").withAttr().tag("span")
-                        .text("图片无法显示（" + alt + "） · " + problem.getMessage()).tag("/span");
+                        .text("图片无法显示（" + alt + "） · " + (destination.isBlank() ? "引用未定义" : destination)
+                                + " · " + problem.getMessage()).tag("/span");
             }
         }
 

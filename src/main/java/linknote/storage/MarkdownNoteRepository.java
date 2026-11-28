@@ -424,12 +424,13 @@ public final class MarkdownNoteRepository {
         }
     }
 
+    static String normalizedText(String raw) {
+        String contents = raw.replace("\r\n", "\n").replace('\r', '\n');
+        return contents.startsWith("\uFEFF") ? contents.substring(1) : contents;
+    }
+
     static Note decode(Path path, byte[] bytes) throws IOException {
-        String contents = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-                .replace("\r\n", "\n").replace('\r', '\n');
-        if (contents.startsWith("\uFEFF")) {
-            contents = contents.substring(1);
-        }
+        String contents = normalizedText(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
         String filename = path.getFileName().toString();
         String title = filename.substring(0, filename.length() - 3);
         UUID id = UUID.nameUUIDFromBytes(path.toString().getBytes(StandardCharsets.UTF_8));

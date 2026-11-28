@@ -15,6 +15,7 @@ public final class HelpWindow extends Stage {
         LINKS("双链与反链", "links"),
         GRAPH("笔记图谱", "graph"),
         RENAME("重命名与恢复", "rename"),
+        IMAGES("图片与单篇分享", "image_sharing"),
         READING("AI 总结", "reading"),
         PAPER("Paper 与论文提取", "paper");
 

@@ -52,8 +52,10 @@ import linknote.model.PaperData;
 import linknote.model.PaperField;
 import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
+import linknote.storage.ImageAttachments;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
+import linknote.storage.NoteShareExporter;
 import linknote.ui.AIPanel;
 import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
@@ -94,6 +96,7 @@ public final class LinkNoteApp extends Application {
     private Button renameButton;
     private Button saveButton;
     private MenuButton aiMenu;
+    private MenuButton imageMenu;
     private MenuItem extractItem;
     private MenuItem sourcesItem;
     private AIPanel aiPanel;
@@ -195,12 +198,21 @@ public final class LinkNoteApp extends Application {
         aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem);
         aiMenu.setId("ai-menu");
         aiMenu.setDisable(true);
+        var insertImage = new MenuItem("插入图片");
+        insertImage.setOnAction(event -> chooseImage());
+        var export = new MenuItem("导出单篇分享包");
+        export.setOnAction(event -> chooseShare());
+        var imageHelp = new MenuItem("图片分享帮助");
+        imageHelp.setOnAction(event -> showHelp(HelpWindow.Topic.IMAGES));
+        imageMenu = new MenuButton("图片与分享", null, insertImage, export, imageHelp);
+        imageMenu.setId("image-menu");
+        imageMenu.setDisable(true);
         saveButton = button("保存", "save-button", this::saveCurrentNote);
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
         var help = button("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
         var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton,
-                aiMenu, saveButton, help);
+                aiMenu, imageMenu, saveButton, help);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -376,6 +388,71 @@ public final class LinkNoteApp extends Application {
         if (file != null) {
             openFile(file.toPath());
         }
+    }
+
+    private void chooseImage() {
+        var chooser = new FileChooser();
+        chooser.setTitle("插入 PNG 或 JPEG 图片");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("PNG / JPEG 图片", "*.png", "*.jpg", "*.jpeg"));
+        var selected = chooser.showOpenDialog(stage);
+        if (selected != null) {
+            insertImage(selected.toPath());
+        }
+    }
+
+    void insertImage(Path selected) {
+        if (currentNote == null || folderBlocked) {
+            return;
+        }
+        try {
+            String reference = new ImageAttachments(repository.root()).importImage(currentNote.path(), selected);
+            showWorkspace();
+            editor.replaceSelection(reference);
+            editor.requestFocus();
+        } catch (IOException failure) {
+            showMessage("无法插入图片", failure.getMessage());
+        }
+    }
+
+    private void chooseShare() {
+        if (currentNote == null || folderBlocked) {
+            return;
+        }
+        var chooser = new FileChooser();
+        chooser.setTitle("导出单篇分享包");
+        chooser.setInitialDirectory(repository.root().toFile());
+        String filename = currentNote.path().getFileName().toString();
+        chooser.setInitialFileName(filename.substring(0, filename.length() - 3) + "-share.zip");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("ZIP 分享包", "*.zip"));
+        var output = chooser.showSaveDialog(stage);
+        if (output != null) {
+            exportShare(output.toPath());
+        }
+    }
+
+    void exportShare(Path output) {
+        if (currentNote == null || folderBlocked || !confirmSaveForShare()) {
+            return;
+        }
+        try {
+            var result = new NoteShareExporter(repository, markdown::imageReferences).export(currentNote, output);
+            status.setText("已导出 " + result.file().getFileName() + " · " + result.images() + " 张图片");
+            status.setTooltip(new Tooltip(result.file().toString()));
+        } catch (IOException failure) {
+            showMessage("无法导出分享包", failure.getMessage());
+        }
+    }
+
+    private boolean confirmSaveForShare() {
+        if (!isDirty()) {
+            return true;
+        }
+        var save = new ButtonType("保存并导出", ButtonBar.ButtonData.YES);
+        var prompt = new Alert(Alert.AlertType.CONFIRMATION, "分享包使用已保存的笔记。请先保存当前草稿。",
+                save, ButtonType.CANCEL);
+        prompt.initOwner(stage);
+        prompt.setHeaderText(currentNote.title());
+        return prompt.showAndWait().orElse(ButtonType.CANCEL) == save && saveCurrentNote();
     }
 
     // Also used by the window test after it supplies a file choice.
@@ -557,6 +634,7 @@ public final class LinkNoteApp extends Application {
     private void blockFolder(String message) {
         folderBlocked = true;
         aiMenu.setDisable(true);
+        imageMenu.setDisable(true);
         notifyAIOfChange();
         showWorkspace();
         renameButton.setDisable(true);
@@ -629,6 +707,7 @@ public final class LinkNoteApp extends Application {
         currentNote = note;
         editRevision++;
         aiMenu.setDisable(false);
+        imageMenu.setDisable(false);
         extractItem.setDisable(!note.isPaper());
         sourcesItem.setDisable(!note.isPaper());
         populating = true;
@@ -683,6 +762,7 @@ public final class LinkNoteApp extends Application {
         if (!populating && currentNote != null && !folderBlocked) {
             boolean dirty = isDirty();
             saveButton.setDisable(!dirty);
+            status.setTooltip(null);
             status.setText((dirty ? "未保存修改 · " : "已保存 · ") + currentNote.path().getFileName());
         }
     }

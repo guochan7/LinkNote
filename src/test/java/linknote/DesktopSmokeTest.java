@@ -42,6 +42,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipFile;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -230,10 +231,149 @@ class DesktopSmokeTest {
                 return null;
             });
             verifyPaperAndPortableImage();
+            verifyImageSharing();
             verifyAIFlows();
         } finally {
             Platform.exit();
         }
+    }
+
+    private void verifyImageSharing() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("图片分享原库"));
+        Path before = Files.createDirectory(vault.resolve("发送者 A")).resolve("plot.png");
+        Path after = Files.createDirectory(vault.resolve("发送者 B")).resolve("plot.png");
+        assertTrue(ImageIO.write(new BufferedImage(7, 5, BufferedImage.TYPE_INT_RGB), "png", before.toFile()));
+        assertTrue(ImageIO.write(new BufferedImage(9, 5, BufferedImage.TYPE_INT_RGB), "png", after.toFile()));
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("图片实验");
+        Path zip = vault.resolve("单篇 分享.zip");
+        var app = new LinkNoteApp();
+        Stage stage = onFx(() -> launch(app));
+        onFx(() -> {
+            assertTrue(stage.getScene().lookup("#image-menu").isDisabled());
+            app.openFile(note.path());
+            stage.getScene().getRoot().applyCss();
+            var images = (MenuButton) stage.getScene().lookup("#image-menu");
+            assertFalse(images.isDisabled());
+            assertEquals("插入图片", images.getItems().getFirst().getText());
+            assertEquals("导出单篇分享包", images.getItems().get(1).getText());
+            images.getItems().get(2).fire();
+            var help = visibleHelp();
+            assertEquals(HelpWindow.Topic.IMAGES, activeHelpTopic(help));
+            help.close();
+
+            editor(stage).setText("# 图片实验\n\n第一张：");
+            editor(stage).positionCaret(editor(stage).getLength());
+            app.insertImage(before);
+            editor(stage).appendText("\n\n第二张：");
+            editor(stage).positionCaret(editor(stage).getLength());
+            app.insertImage(after);
+            assertTrue(editor(stage).getText().contains("第二张：![plot](assets/"));
+            assertFalse(button(stage, "#save-button").isDisabled());
+            return null;
+        });
+        await(() -> onFx(() -> showsTwoImages(stage)));
+        assertEquals("", repository.read(note.path()).body());
+        onFx(() -> {
+            var cancel = answerDialog("取消", dialog -> assertEquals("图片实验", dialog.getHeaderText()));
+            app.exportShare(zip);
+            cancel.join();
+            assertTrue(editor(stage).getText().contains("第一张："));
+            assertFalse(button(stage, "#save-button").isDisabled());
+            return null;
+        });
+        assertFalse(Files.exists(zip));
+        onFx(() -> {
+            var save = answerDialog("保存并导出", dialog -> assertEquals("图片实验", dialog.getHeaderText()));
+            app.exportShare(zip);
+            save.join();
+            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("2 张图片"));
+            assertTrue(button(stage, "#save-button").isDisabled());
+            return null;
+        });
+        var saved = repository.read(note.path());
+        assertEquals(note.id(), saved.id());
+        assertEquals(2, new linknote.ui.MarkdownPreview().imageReferences(saved.body()).size());
+        onFx(() -> {
+            app.openFile(note.path());
+            assertEquals(saved.body(), editor(stage).getText());
+            return null;
+        });
+        await(() -> onFx(() -> showsTwoImages(stage)));
+        byte[] originalZip = Files.readAllBytes(zip);
+        Path removed;
+        try (var files = Files.list(directory.resolve("assets"))) {
+            var assets = files.sorted().toList();
+            assertEquals(2, assets.size());
+            removed = assets.getFirst();
+        }
+        boolean removedFirstImage = ImageIO.read(removed.toFile()).getWidth() == 7;
+        Files.delete(removed);
+        onFx(() -> {
+            app.openFile(note.path());
+            var rejected = answerDialog("确定", dialog -> {
+                assertEquals("无法导出分享包", dialog.getHeaderText());
+                assertTrue(dialog.getContentText().contains(removed.getFileName().toString()));
+            });
+            app.exportShare(zip);
+            rejected.join();
+            return null;
+        });
+        await(() -> onFx(() -> renderedText(stage, "#note-preview", ".image-unavailable")
+                .contains(removed.getFileName().toString())));
+        assertArrayEquals(originalZip, Files.readAllBytes(zip));
+        assertEquals(saved, repository.read(note.path()));
+        Path repaired = vault.resolve("修复后.zip");
+        onFx(() -> {
+            String brokenReference = "![plot](assets/" + removed.getFileName() + ")";
+            var editor = editor(stage);
+            int start = editor.getText().indexOf(brokenReference);
+            assertTrue(start >= 0);
+            editor.selectRange(start, start + brokenReference.length());
+            app.insertImage(removedFirstImage ? before : after);
+            assertFalse(editor.getText().contains(brokenReference));
+            button(stage, "#save-button").fire();
+            assertTrue(button(stage, "#save-button").isDisabled());
+            app.exportShare(repaired);
+            return null;
+        });
+        await(() -> onFx(() -> showsTwoImages(stage)));
+        assertTrue(Files.isRegularFile(repaired));
+        onFx(() -> {
+            stage.close();
+            return null;
+        });
+        Files.move(directory, vault.resolve("原库 已隔离"));
+        Path received = Files.createDirectory(vault.resolve("收件人 中文目录"));
+        try (var archive = new ZipFile(zip.toFile())) {
+            assertEquals(3, archive.size());
+            for (var entry : archive.stream().toList()) {
+                Path path = received.resolve(entry.getName()).normalize();
+                assertTrue(path.startsWith(received));
+                Files.createDirectories(path.getParent());
+                try (var contents = archive.getInputStream(entry)) {
+                    Files.copy(contents, path);
+                }
+            }
+        }
+        var receiver = new LinkNoteApp();
+        Stage opened = onFx(() -> {
+            var window = launch(receiver);
+            receiver.openFile(received.resolve("note.md"));
+            assertEquals("图片实验", title(window).getText());
+            return window;
+        });
+        await(() -> onFx(() -> showsTwoImages(opened)));
+        onFx(() -> {
+            opened.close();
+            return null;
+        });
+    }
+
+    private static boolean showsTwoImages(Stage stage) {
+        return Boolean.TRUE.equals(preview(stage).getEngine().executeScript("""
+                Array.from(document.images || [], image => image.naturalWidth).join(',') === '7,9'
+                """));
     }
 
     private record AIRequest(String prompt, CompletableFuture<String> answer) { }

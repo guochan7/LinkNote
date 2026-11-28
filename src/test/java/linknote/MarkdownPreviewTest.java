@@ -90,7 +90,8 @@ class MarkdownPreviewTest {
                 """, root, folder.resolve("report.md"));
         assertEquals(2, html.split("src=\"data:image/png;base64,", -1).length - 1);
         assertEquals(3, html.split("class=\"image-unavailable\"", -1).length - 1);
-        assertFalse(html.contains("https://example.invalid"));
+        assertTrue(html.contains("https://example.invalid/test.png"));
+        assertFalse(html.contains("src=\"https://example.invalid"));
     }
 
     @Test
