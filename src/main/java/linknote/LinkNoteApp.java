@@ -58,6 +58,7 @@ import linknote.storage.NoteRenameService;
 import linknote.storage.NoteShareExporter;
 import linknote.ui.AIPanel;
 import linknote.ui.CodeEditorCompletion;
+import linknote.ui.FormulaSuggestions;
 import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
@@ -91,6 +92,7 @@ public final class LinkNoteApp extends Application {
     private TextField title;
     private TextArea editor;
     private CodeEditorCompletion codeCompletion;
+    private FormulaSuggestions formulaSuggestions;
     private PaperEditor paperEditor;
     private WebView preview;
     private Label folderLabel;
@@ -152,6 +154,7 @@ public final class LinkNoteApp extends Application {
             if (!populating && currentNote != null) {
                 draftChanged();
                 previewDelay.playFromStart();
+                formulaSuggestions.documentEdited();
             }
         });
         editor.caretPositionProperty().addListener((property, before, after) -> formulaLocationChanged());
@@ -176,6 +179,7 @@ public final class LinkNoteApp extends Application {
         });
         stage.setOnHidden(event -> {
             previewDelay.stop();
+            formulaSuggestions.dismiss();
             graph.close();
             if (aiPanel != null) {
                 aiPanel.close();
@@ -208,7 +212,10 @@ public final class LinkNoteApp extends Application {
         sourcesItem.setOnAction(event -> showPaperSources());
         var completeFormula = new MenuItem("补全当前公式");
         completeFormula.setOnAction(event -> openFormulaCompletion());
-        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem, completeFormula);
+        var inlineFormula = new MenuItem("就地补全公式");
+        inlineFormula.setAccelerator(new KeyCodeCombination(KeyCode.SLASH, KeyCombination.ALT_DOWN));
+        inlineFormula.setOnAction(event -> triggerFormulaSuggestion());
+        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem, completeFormula, inlineFormula);
         aiMenu.setId("ai-menu");
         aiMenu.setDisable(true);
         var insertImage = new MenuItem("插入图片");
@@ -226,7 +233,9 @@ public final class LinkNoteApp extends Application {
         var help = button("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
         var configureCompletion = new MenuItem("自定义补全");
         configureCompletion.setOnAction(event -> codeCompletion.showWordSettings(stage));
-        var settings = new MenuButton("设置", null, configureCompletion);
+        var configureFormula = new MenuItem("公式补全设置");
+        configureFormula.setOnAction(event -> formulaSuggestions.showSettings(stage));
+        var settings = new MenuButton("设置", null, configureCompletion, configureFormula);
         settings.setId("settings-menu");
         var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton,
                 aiMenu, imageMenu, saveButton, settings, help);
@@ -338,6 +347,9 @@ public final class LinkNoteApp extends Application {
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
         codeCompletion = new CodeEditorCompletion(editor, completionWordFile);
+        formulaSuggestions = new FormulaSuggestions(editor, completionWordFile.resolveSibling("formula_suggestions.settings"),
+                this::captureFormula, this::matchesFormula, this::insertFormula, this::formulaSuggestionStatus,
+                makeMock, preferMock);
         paperEditor = new PaperEditor(this::draftChanged);
         var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
@@ -724,6 +736,7 @@ public final class LinkNoteApp extends Application {
 
     private void displayNote(Note note) {
         codeCompletion.dismiss();
+        formulaSuggestions.dismiss();
         currentNote = note;
         editRevision++;
         aiMenu.setDisable(false);
@@ -780,7 +793,16 @@ public final class LinkNoteApp extends Application {
 
     private void formulaLocationChanged() {
         formulaLocationRevision++;
+        formulaSuggestions.positionChanged();
         notifyAIOfChange();
+    }
+
+    private void formulaSuggestionStatus(String message) {
+        if (message.isEmpty()) {
+            refreshDraftStatus();
+        } else {
+            status.setText(message);
+        }
     }
 
     private void refreshDraftStatus() {
@@ -811,6 +833,7 @@ public final class LinkNoteApp extends Application {
     }
 
     private void finishSave(Note saved, boolean refreshEditor) {
+        formulaSuggestions.dismiss();
         currentNote = saved;
         if (refreshEditor) {
             populating = true;
@@ -858,6 +881,7 @@ public final class LinkNoteApp extends Application {
         if (aiPanel != null) {
             aiPanel.close();
         }
+        formulaSuggestions.dismiss();
         aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), text, source, paperDraft),
                 () -> matches(snapshot),
                 (selected, scope, append, mock) -> saveExtraction(snapshot, paperDraft, selected, scope, append, mock),
@@ -869,40 +893,63 @@ public final class LinkNoteApp extends Application {
         if (currentNote == null || folderBlocked) {
             return;
         }
-        String document = editor.getText();
-        int caret = editor.getCaretPosition();
-        var target = markdown.formulaAt(document, caret);
-        if (target.isEmpty()) {
+        var target = captureFormula(false);
+        if (target == null) {
             showMessage("请将光标放进公式", "在 $...$ 或 $$...$$ 内放置光标，再点击「补全当前公式」。");
             return;
         }
-        var formula = target.get();
-        var selection = editor.getSelection();
-        var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
-                currentNote.isPaper() ? paperEditor.snapshot() : List.of(), selection.getStart(), selection.getEnd());
-        long location = formulaLocationRevision;
-        String left = document.substring(formula.start(), caret);
-        String right = document.substring(caret, formula.end());
-        var input = new AIPanel.FormulaInput(left, right, formula.display(), (suggestion, mock) -> {
-            if (!matches(snapshot) || location != formulaLocationRevision
-                    || !markdown.formulaAt(editor.getText(), editor.getCaretPosition()).equals(target)) {
-                throw new IOException("公式目标已变化，请重新发起补全。");
-            }
-            if (!repository.read(currentNote.path()).fingerprint().equals(snapshot.diskFingerprint())) {
-                throw new IOException("磁盘上的笔记已修改，请重新打开笔记后再补全。");
-            }
-            editor.insertText(caret, suggestion);
-            editor.requestFocus();
-            status.setText((mock ? "Mock · " : "") + "已插入草稿 · 请手动保存");
-        });
+        var formula = target.formula().range();
+        var input = new AIPanel.FormulaInput(target.document().substring(formula.start(), target.caret()),
+                target.document().substring(target.caret(), formula.end()), formula.display(),
+                (suggestion, mock) -> insertFormula(target, suggestion, mock));
+        formulaSuggestions.dismiss();
         if (aiPanel != null) {
             aiPanel.close();
         }
         String range = formula.display() ? "独立公式" : "行内公式";
-        aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), "", range, null),
-                () -> matches(snapshot) && location == formulaLocationRevision,
-                input, makeMock, preferMock, () -> showHelp(HelpWindow.Topic.FORMULA));
+        aiPanel = new AIPanel(stage, new AIPanel.Context(target.snapshot(), currentNote.title(), "", range, null),
+                () -> matchesFormula(target), input, makeMock, preferMock, () -> showHelp(HelpWindow.Topic.FORMULA));
         aiPanel.show();
+    }
+
+    private void triggerFormulaSuggestion() {
+        if (aiPanel != null && aiPanel.isShowing()) {
+            aiPanel.close();
+        }
+        formulaSuggestions.trigger();
+    }
+
+    private FormulaSuggestions.Target captureFormula(boolean nearby) {
+        if (currentNote == null || folderBlocked || populating) {
+            return null;
+        }
+        String document = editor.getText();
+        int caret = editor.getCaretPosition();
+        var formula = markdown.formulaContextAt(document, caret, nearby ? 400 : 0);
+        if (formula.isEmpty()) {
+            return null;
+        }
+        var selection = editor.getSelection();
+        var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
+                currentNote.isPaper() ? paperEditor.snapshot() : List.of(), selection.getStart(), selection.getEnd());
+        return new FormulaSuggestions.Target(snapshot, formulaLocationRevision, document, caret, formula.get());
+    }
+
+    private boolean matchesFormula(FormulaSuggestions.Target target) {
+        return matches(target.snapshot()) && target.locationRevision() == formulaLocationRevision;
+    }
+
+    private void insertFormula(FormulaSuggestions.Target target, String suggestion, boolean mock) throws IOException {
+        if (!matchesFormula(target)
+                || markdown.formulaAt(editor.getText(), editor.getCaretPosition()).filter(target.formula().range()::equals).isEmpty()) {
+            throw new IOException("公式目标已变化，请重新发起补全。");
+        }
+        if (!repository.read(currentNote.path()).fingerprint().equals(target.snapshot().diskFingerprint())) {
+            throw new IOException("磁盘上的笔记已修改，请重新打开笔记后再补全。");
+        }
+        editor.insertText(target.caret(), suggestion);
+        editor.requestFocus();
+        status.setText((mock ? "Mock · " : "") + "已插入草稿 · 请手动保存");
     }
 
     private void saveExtraction(NoteSnapshot snapshot, PaperData paperDraft, List<PaperTask.Suggestion> selected,

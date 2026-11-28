@@ -35,6 +35,21 @@ class MarkdownPreviewTest {
     }
 
     @Test
+    void takesOnlyLocalSentenceOrNearbyParagraphsWhenContextIsEnabled() {
+        String inline = "# 勾股定理\n\n其他说明。斜边记为 c，所以 $a^2+b^2=$。另一件事情。\n";
+        int caret = inline.indexOf("=$") + 1;
+        String context = preview.formulaContextAt(inline, caret, 400).orElseThrow().nearby();
+        assertEquals("勾股定理\n斜边记为 c，所以\n。", context);
+        assertEquals("", preview.formulaContextAt(inline, caret, 0).orElseThrow().nearby());
+        assertTrue(preview.formulaContextAt(inline, caret, 1).orElseThrow().nearby().length() <= 1);
+
+        String display = "# 旧小节\n\n旧小节内容。\n\n# 分式\n\n分子 a，分母 b。\n\n"
+                + "$$\n\\frac{a}{b}\n$$\n\n当前小节的解释。\n\n# 下一小节\n\n无关内容。";
+        var nearby = preview.formulaContextAt(display, display.indexOf("{a") + 2, 400).orElseThrow();
+        assertEquals("分式\n分子 a，分母 b。\n当前小节的解释。", nearby.nearby());
+    }
+
+    @Test
     void rendersMarkdownAndCreatesALocalLinkOnlyForPlainWikiLinks() {
         String markdown = "# 标题\n\n- 了解 [[缓存局部性]]\n\n"
                 + "```text\n[[code block]]\n```\n\n"

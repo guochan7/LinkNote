@@ -241,6 +241,10 @@ class DesktopSmokeTest {
             verifyCustomCompletion();
             verifyAIFlows();
             verifyFormulaCompletion();
+            verifyInlineFormulaSuggestions();
+            if (Boolean.getBoolean("linknote.liveInlineFormula")) {
+                verifyLiveInlineFormula();
+            }
             if (Boolean.getBoolean("linknote.liveFormula")) {
                 verifyLiveFormulaCompletion();
             }
@@ -608,6 +612,10 @@ class DesktopSmokeTest {
     private record AIRequest(String prompt, CompletableFuture<String> answer) { }
 
     private LinkNoteApp controlledAI(LinkedBlockingQueue<AIRequest> requests) {
+        return controlledAI(requests, testWordFile());
+    }
+
+    private LinkNoteApp controlledAI(LinkedBlockingQueue<AIRequest> requests, Path wordFile) {
         return new LinkNoteApp(ignored -> (prompt, limit) -> {
             var delayed = new CompletableFuture<String>() {
                 @Override
@@ -617,7 +625,7 @@ class DesktopSmokeTest {
             };
             requests.add(new AIRequest(prompt, delayed));
             return delayed;
-        }, true, testWordFile());
+        }, true, wordFile);
     }
 
     private void verifyAIFlows() throws Exception {
@@ -923,7 +931,10 @@ class DesktopSmokeTest {
         assertTrue(request.prompt().contains("分子为 a 的平方"));
         assertFalse(request.prompt().contains("SYNTHETIC_NEVER_SEND"));
         request.answer().complete(FORMULA_REPLY);
-        await(() -> onFx(() -> !button(panel, "#ai-adopt").isDisabled()));
+        await(() -> onFx(() -> {
+            var adopt = button(panel, "#ai-adopt");
+            return adopt != null && !adopt.isDisabled();
+        }));
         String after = body.substring(0, caret) + "^2" + body.substring(caret);
         onFx(() -> {
             assertEquals("\\frac{a^2}{b}", textArea(panel, "#ai-formula-source").getText());
@@ -1008,6 +1019,156 @@ class DesktopSmokeTest {
             button(panel, "#ai-send").fire();
             return panel;
         });
+    }
+
+    private void verifyInlineFormulaSuggestions() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("就地公式补全"));
+        Path profile = directory.resolve("设置/completion_words.json");
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("就地练习");
+        var requests = new LinkedBlockingQueue<AIRequest>();
+        var app = controlledAI(requests, profile);
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            editor(window).requestFocus();
+            return window;
+        });
+        TextArea area = onFx(() -> editor(stage));
+        await(() -> onFx(area::isFocused));
+        onFx(() -> {
+            placeCaret(area, "私密段落测试标记。\n\n行内 $a│$ 后半句");
+            type(area, "b");
+            return null;
+        });
+        assertNull(requests.poll(1, TimeUnit.SECONDS), "默认应关闭自动发送");
+
+        onFx(() -> {
+            area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", KeyCode.SLASH,
+                    false, false, true, false));
+            return null;
+        });
+        var first = takeRequest(requests);
+        assertTrue(first.prompt().contains("\"context\":\"\""));
+        assertFalse(first.prompt().contains("私密段落测试标记"));
+        first.answer().complete(FORMULA_REPLY);
+        await(() -> onFx(() -> inlineFragment().equals("^2")));
+        onFx(() -> {
+            press(area, KeyCode.ESCAPE);
+            assertEquals("", inlineFragment());
+            assertTrue(area.getText().contains("$ab$"));
+            ((MenuButton) stage.getScene().lookup("#ai-menu")).getItems().get(4).fire();
+            return null;
+        });
+        await(() -> onFx(() -> inlineFragment().equals("^2")));
+        assertTrue(requests.isEmpty(), "重复片段应使用缓存");
+        onFx(() -> {
+            assertTrue(area.isFocused(), "候选显示时编辑区应保有焦点");
+            type(area, "^");
+            assertTrue(area.getText().contains("$ab^$"), area.getText());
+            return null;
+        });
+        await(() -> onFx(() -> inlineFragment().equals("2")));
+        onFx(() -> {
+            press(area, KeyCode.TAB);
+            assertTrue(area.getText().contains("$ab^2$ 后半句"));
+            assertTrue(requests.isEmpty(), "键入候选前缀时应复用剩余字符");
+            return null;
+        });
+        assertEquals("", repository.read(note.path()).body());
+
+        onFx(() -> {
+            button(stage, "#save-button").fire();
+            return null;
+        });
+        assertTrue(repository.read(note.path()).body().contains("$ab^2$ 后半句"));
+        onFx(() -> {
+            var save = answerDialog("保存设置", dialog -> {
+                ((CheckBox) dialog.lookup("#formula-auto")).setSelected(true);
+                ((CheckBox) dialog.lookup("#formula-nearby")).setSelected(true);
+            });
+            ((MenuButton) stage.getScene().lookup("#settings-menu")).getItems().get(1).fire();
+            save.join();
+            area.requestFocus();
+            placeCaret(area, "无关小节测试标记。\n\n## 三角形\n\n斜边记为 c，所以 $a^2+b│$。");
+            type(area, "^");
+            type(area, "2");
+            type(area, "=");
+            return null;
+        });
+        assertNull(requests.poll(400, TimeUnit.MILLISECONDS), "停顿时间未到，不应请求");
+        var automatic = takeRequest(requests);
+        assertTrue(automatic.prompt().contains("斜边记为 c"));
+        assertFalse(automatic.prompt().contains("无关小节测试标记"));
+        automatic.answer().complete("{\"status\":\"ok\",\"insert\":\"c^2\"}");
+        await(() -> onFx(() -> inlineFragment().equals("c^2")));
+        assertTrue(requests.isEmpty(), "连续输入只触发一次请求");
+        onFx(() -> {
+            int before = area.getCaretPosition();
+            area.positionCaret(0);
+            area.positionCaret(before);
+            assertEquals("", inlineFragment());
+            press(area, KeyCode.TAB);
+            assertFalse(area.getText().contains("=c^2"));
+            area.setText("完成后的笔记。");
+            button(stage, "#save-button").fire();
+            stage.close();
+            return null;
+        });
+        assertEquals("automatic-nearby\n", Files.readString(profile.resolveSibling("formula_suggestions.settings")));
+        assertEquals("完成后的笔记。", repository.read(note.path()).body());
+    }
+
+    private static String inlineFragment() {
+        return inlineFormulaLabel("#inline-formula-fragment");
+    }
+
+    private static String inlineFormulaLabel(String selector) {
+        return Window.getWindows().stream().filter(Window::isShowing).map(Window::getScene)
+                .filter(java.util.Objects::nonNull).map(scene -> scene.lookup(selector))
+                .filter(Label.class::isInstance).map(node -> ((Label) node).getText()).findFirst().orElse("");
+    }
+
+    private void verifyLiveInlineFormula() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("合成就地公式"));
+        Path profile = Files.createDirectory(directory.resolve("settings")).resolve("completion_words.json");
+        Files.writeString(profile.resolveSibling("formula_suggestions.settings"), "automatic-nearby\n");
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("公式上下文");
+        String initial = "## 勾股关系\n\n直角三角形的斜边记为 c，所以 $a^2+b^2$。";
+        repository.save(note, note.title(), initial);
+        var app = new LinkNoteApp(MockAIClient::new, false, profile);
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            editor(window).requestFocus();
+            return window;
+        });
+        var area = onFx(() -> editor(stage));
+        await(() -> onFx(area::isFocused));
+        onFx(() -> {
+            area.positionCaret(initial.lastIndexOf('$'));
+            type(area, "=");
+            return null;
+        });
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+        while (System.nanoTime() < deadline && onFx(() -> inlineFragment().isEmpty())) {
+            Thread.sleep(80);
+        }
+        onFx(() -> {
+            assertEquals("c^2", inlineFragment().replace("^{2}", "^2").strip());
+            assertEquals("Tab 采纳 · Esc 关闭", inlineFormulaLabel("#inline-formula-mode"));
+            press(area, KeyCode.TAB);
+            assertTrue(area.getText().replace("^{2}", "^2").contains("=c^2$"));
+            button(stage, "#save-button").fire();
+            stage.close();
+            return null;
+        });
+        assertTrue(repository.read(note.path()).body().replace("^{2}", "^2").contains("=c^2$"));
     }
 
     private void verifyLiveFormulaCompletion() throws Exception {

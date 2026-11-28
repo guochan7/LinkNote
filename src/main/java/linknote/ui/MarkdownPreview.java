@@ -4,6 +4,7 @@ import com.vladsch.flexmark.ast.HtmlInline;
 import com.vladsch.flexmark.ast.Heading;
 import com.vladsch.flexmark.ast.Image;
 import com.vladsch.flexmark.ast.ImageRef;
+import com.vladsch.flexmark.ast.Paragraph;
 import com.vladsch.flexmark.ast.Text;
 import com.vladsch.flexmark.ext.tables.TableCell;
 import com.vladsch.flexmark.ext.tables.TablesExtension;
@@ -18,6 +19,7 @@ import com.vladsch.flexmark.html.renderer.NodeRenderingHandler;
 import com.vladsch.flexmark.parser.Parser;
 import com.vladsch.flexmark.util.ast.Block;
 import com.vladsch.flexmark.util.ast.Document;
+import com.vladsch.flexmark.util.ast.Node;
 import com.vladsch.flexmark.util.ast.TextCollectingVisitor;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import linknote.links.WikiReference;
@@ -35,8 +37,10 @@ import java.util.regex.Pattern;
 
 public final class MarkdownPreview {
     public record FormulaRange(int start, int end, boolean display) { }
+    public record FormulaContext(FormulaRange range, String nearby) { }
 
     private static final Pattern HTML_TAG = Pattern.compile("<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?=\\s|/?>)");
+    private static final Pattern SENTENCE_BREAK = Pattern.compile("[。！？!?\\n]|\\.(?=\\s|$)");
     private static final Set<String> VOID_TAGS = Set.of("area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr");
     private final Parser parser;
@@ -107,16 +111,76 @@ public final class MarkdownPreview {
     }
 
     public Optional<FormulaRange> formulaAt(String markdown, int caret) {
+        return formulaContextAt(markdown, caret, 0).map(FormulaContext::range);
+    }
+
+    public Optional<FormulaContext> formulaContextAt(String markdown, int caret, int maxNearby) {
         for (var node : parse(markdown).getDescendants()) {
             if (node instanceof MathSyntax.Formula formula) {
                 int start = formula.source.getStartOffset();
                 int end = formula.source.getEndOffset();
                 if (caret >= start && caret <= end && markdown.substring(start, end).contentEquals(formula.source)) {
-                    return Optional.of(new FormulaRange(start, end, formula.display));
+                    var range = new FormulaRange(start, end, formula.display);
+                    String nearby = maxNearby > 0 ? nearbyText(markdown, formula, maxNearby) : "";
+                    return Optional.of(new FormulaContext(range, nearby));
                 }
             }
         }
         return Optional.empty();
+    }
+
+    private static String nearbyText(String markdown, MathSyntax.Formula formula, int limit) {
+        Node container = formula.getParent();
+        while (container != null && !(container instanceof Paragraph || container instanceof TableCell)) {
+            container = container.getParent();
+        }
+        if (container == null) {
+            return "";
+        }
+        String left = markdown.substring(container.getStartOffset(), formula.getStartOffset()).stripTrailing();
+        String right = markdown.substring(formula.getEndOffset(), container.getEndOffset()).stripLeading();
+        if (formula.display) {
+            if (left.isEmpty() && container.getPrevious() instanceof Paragraph previous) {
+                left = previous.getChars().toString().strip();
+            }
+            if (right.isEmpty() && container.getNext() instanceof Paragraph next) {
+                right = next.getChars().toString().strip();
+            }
+        } else {
+            var match = SENTENCE_BREAK.matcher(left);
+            int sentenceStart = 0;
+            while (match.find()) {
+                sentenceStart = match.end();
+            }
+            left = left.substring(sentenceStart).strip();
+            match = SENTENCE_BREAK.matcher(right);
+            right = (match.find() ? right.substring(0, match.end()) : right).strip();
+        }
+        int leftBudget = right.isEmpty() ? limit : Math.max(limit * 2 / 3, limit - right.length() - 1);
+        int leftStart = Math.max(0, left.length() - leftBudget);
+        if (leftStart > 0 && leftStart < left.length() && Character.isLowSurrogate(left.charAt(leftStart))) {
+            leftStart++;
+        }
+        left = left.substring(leftStart).stripLeading();
+        int separator = left.isEmpty() || right.isEmpty() ? 0 : 1;
+        int rightEnd = Math.min(right.length(), Math.max(0, limit - left.length() - separator));
+        if (rightEnd > 0 && Character.isHighSurrogate(right.charAt(rightEnd - 1))) {
+            rightEnd--;
+        }
+        right = right.substring(0, rightEnd).stripTrailing();
+        String text = (left + (left.isEmpty() || right.isEmpty() ? "" : "\n") + right).strip();
+        Node block = container;
+        while (block.getParent() != null && !(block.getParent() instanceof Document)) {
+            block = block.getParent();
+        }
+        for (var before = block.getPrevious(); before != null; before = before.getPrevious()) {
+            if (before instanceof Heading heading) {
+                String title = new TextCollectingVisitor().collectAndGetText(heading).strip();
+                String withTitle = text.isEmpty() ? title : title + "\n" + text;
+                return withTitle.length() <= limit ? withTitle : text;
+            }
+        }
+        return text;
     }
 
     private static boolean insideImage(com.vladsch.flexmark.util.ast.Node node) {
