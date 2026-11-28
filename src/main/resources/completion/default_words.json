@@ -1,0 +1,11 @@
+{
+  "c": ["int", "double", "char", "float", "long", "short", "if", "else", "for", "while", "printf", "strlen", "abs"],
+  "cpp": ["int", "double", "char", "bool", "float", "long", "short", "if", "else", "for", "while",
+    "std::string", "std::cout", "std::abs", "std::min", "std::max"],
+  "java": ["int", "double", "boolean", "char", "String", "float", "long", "short", "if", "else", "for", "while",
+    "System.out.println", "Math.abs", "Math.min", "Math.max"],
+  "python": ["int", "float", "str", "bool", "if", "elif", "else", "for", "while",
+    "print", "len", "range", "abs", "min", "max"],
+  "javascript": ["let", "const", "Number", "String", "Boolean", "if", "else", "for", "while",
+    "console.log", "Math.abs", "Math.min", "Math.max"]
+}

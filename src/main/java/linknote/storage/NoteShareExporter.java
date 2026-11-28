@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -24,16 +25,19 @@ public final class NoteShareExporter {
     private final MarkdownNoteRepository repository;
     private final ImageAttachments attachments;
     private final Function<String, List<MarkdownImageReference>> parseImages;
+    private final BiPredicate<String, String> hasTitleHeading;
 
     public record Result(Path file, int images) { }
 
     private record ArchiveImage(String entry, byte[] bytes) { }
     private record Replacement(MarkdownImageReference reference, String path) { }
 
-    public NoteShareExporter(MarkdownNoteRepository repository, Function<String, List<MarkdownImageReference>> parseImages) {
+    public NoteShareExporter(MarkdownNoteRepository repository, Function<String, List<MarkdownImageReference>> parseImages,
+                             BiPredicate<String, String> hasTitleHeading) {
         this.repository = repository;
         this.attachments = new ImageAttachments(repository.root());
         this.parseImages = parseImages;
+        this.hasTitleHeading = hasTitleHeading;
     }
 
     public Result export(Note saved, Path destination) throws IOException {
@@ -70,7 +74,9 @@ public final class NoteShareExporter {
             throw new IOException("请修正以下图片后再导出。\n\n" + list
                     + (problems.size() > 12 ? "\n另有 " + (problems.size() - 12) + " 项。" : ""));
         }
-        byte[] copy = withPortableReferences(snapshot, saved.body(), replacements);
+        String title = saved.title().replaceAll("\\R+", " ").strip();
+        String heading = hasTitleHeading.test(saved.body(), title) ? "" : "# " + title.replaceAll("\\p{Punct}", "\\\\$0");
+        byte[] copy = readingCopy(snapshot, saved.body(), heading, replacements);
         Path temporary = Files.createTempFile(output.getParent(), ".linknote-share-", ".tmp");
         try {
             try (var zip = new ZipOutputStream(Files.newOutputStream(temporary), StandardCharsets.UTF_8)) {
@@ -99,18 +105,15 @@ public final class NoteShareExporter {
         return output;
     }
 
-    private static byte[] withPortableReferences(byte[] snapshot, String body, List<Replacement> replacements)
+    private static byte[] readingCopy(byte[] snapshot, String body, String heading, List<Replacement> replacements)
             throws IOException {
-        if (replacements.isEmpty()) {
-            return snapshot;
-        }
         String raw = new String(snapshot, StandardCharsets.UTF_8);
         String normalized = MarkdownNoteRepository.normalizedText(raw);
         if (!normalized.endsWith(body)) {
             throw new IOException("无法定位已保存的 Markdown 正文。");
         }
         int bodyOffset = normalized.length() - body.length();
-        // The parser sees LF offsets. Translate them back so the ZIP copy preserves the original BOM and line endings.
+        // Translate the parser's LF offsets back to the original file before dropping its YAML header.
         var rawOffsets = new int[normalized.length() + 1];
         int rawIndex = raw.startsWith("\uFEFF") ? 1 : 0;
         for (int index = 0; index < normalized.length(); index++) {
@@ -120,7 +123,8 @@ public final class NoteShareExporter {
             }
         }
         rawOffsets[normalized.length()] = rawIndex;
-        var copy = new StringBuilder(raw);
+        int rawBodyStart = rawOffsets[bodyOffset];
+        var copy = new StringBuilder(raw.substring(rawBodyStart));
         replacements.sort(Comparator.comparingInt((Replacement replacement) -> replacement.reference().start()).reversed());
         int nextStart = body.length();
         for (var replacement : replacements) {
@@ -128,9 +132,15 @@ public final class NoteShareExporter {
             if (reference.start() < 0 || reference.end() > nextStart || reference.end() < reference.start()) {
                 throw new IOException("无法定位要改写的图片地址。");
             }
-            copy.replace(rawOffsets[bodyOffset + reference.start()], rawOffsets[bodyOffset + reference.end()],
+            copy.replace(rawOffsets[bodyOffset + reference.start()] - rawBodyStart,
+                    rawOffsets[bodyOffset + reference.end()] - rawBodyStart,
                     reference.withDestination(replacement.path()));
             nextStart = reference.start();
+        }
+        if (!heading.isEmpty()) {
+            int firstLineBreak = raw.indexOf('\n');
+            String newline = firstLineBreak > 0 && raw.charAt(firstLineBreak - 1) == '\r' ? "\r\n" : "\n";
+            copy.insert(0, heading + (copy.isEmpty() ? newline : newline + newline));
         }
         return MarkdownNoteRepository.encodeRaw(copy.toString());
     }

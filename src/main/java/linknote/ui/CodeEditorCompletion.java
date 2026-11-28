@@ -9,22 +9,28 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.stage.Popup;
+import javafx.stage.Window;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 public final class CodeEditorCompletion {
     private static final int ROW_HEIGHT = 28;
     private static final int VISIBLE_ROWS = 6;
     private final TextArea editor;
-    private final CodeCompletion completion = new CodeCompletion();
+    private final CompletionWords words;
+    private final CodeCompletion completion;
     private final Popup popup = new Popup();
     private final ListView<CodeCompletion.Candidate> candidates = new ListView<>();
     private String suggestedText;
     private int suggestedCaret;
     private long request;
 
-    public CodeEditorCompletion(TextArea editor) {
+    public CodeEditorCompletion(TextArea editor, Path wordFile) {
         this.editor = editor;
+        this.words = new CompletionWords(wordFile);
+        this.completion = new CodeCompletion(words::words);
         candidates.setId("code-completion-candidates");
         candidates.setAccessibleText("代码补全候选");
         candidates.setFocusTraversable(false);
@@ -60,6 +66,24 @@ public final class CodeEditorCompletion {
         editor.scrollLeftProperty().addListener((observable, before, after) -> popup.hide());
         editor.focusedProperty().addListener((observable, before, focused) -> dismiss());
         editor.editableProperty().addListener((observable, before, editable) -> dismiss());
+    }
+
+    public static Path defaultWordFile() {
+        var workingDirectory = Path.of("").toAbsolutePath();
+        if (Files.isRegularFile(workingDirectory.resolve("src/main/java/linknote/LinkNoteApp.java"))) {
+            return workingDirectory.resolve(".linknote/completion_words.json");
+        }
+        String localData = System.getenv("LOCALAPPDATA");
+        Path settings = localData == null || localData.isBlank()
+                ? Path.of(System.getProperty("user.home"), ".linknote")
+                : Path.of(localData, "LinkNote");
+        return settings.resolve("completion_words.json");
+    }
+
+    public void showWordSettings(Window owner) {
+        dismiss();
+        words.reload();
+        new CompletionWordSettings(owner, words).show();
     }
 
     public void dismiss() {

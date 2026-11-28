@@ -4,6 +4,7 @@ import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
@@ -20,6 +21,7 @@ import javafx.scene.web.WebView;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
+import linknote.ai.MockAIClient;
 import linknote.model.PaperField;
 import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
@@ -65,7 +67,7 @@ class DesktopSmokeTest {
         });
         startup.get(15, TimeUnit.SECONDS);
         try {
-            var app = new LinkNoteApp();
+            var app = testApp();
             Stage stage = onFx(() -> launch(app));
             verifyWelcomeHelp(stage);
             onFx(() -> {
@@ -209,7 +211,7 @@ class DesktopSmokeTest {
                 return null;
             });
 
-            var reopened = new LinkNoteApp();
+            var reopened = testApp();
             Stage restarted = onFx(() -> launch(reopened));
             onFx(() -> {
                 assertNotNull(restarted.getScene().lookup("#welcome"));
@@ -235,6 +237,7 @@ class DesktopSmokeTest {
             verifyPaperAndPortableImage();
             verifyImageSharing();
             verifyEditorCodeCompletion();
+            verifyCustomCompletion();
             verifyAIFlows();
         } finally {
             Platform.exit();
@@ -246,7 +249,7 @@ class DesktopSmokeTest {
         var repository = new MarkdownNoteRepository(directory);
         var note = repository.create("代码练习");
         var other = repository.create("另一篇");
-        var app = new LinkNoteApp();
+        var app = testApp();
         Stage stage = onFx(() -> {
             var window = launch(app);
             app.openFile(note.path());
@@ -332,7 +335,7 @@ class DesktopSmokeTest {
             return body;
         });
         assertEquals(savedText, repository.read(note.path()).body());
-        var reopened = new LinkNoteApp();
+        var reopened = testApp();
         Stage window = onFx(() -> {
             var fresh = launch(reopened);
             reopened.openFile(note.path());
@@ -391,6 +394,71 @@ class DesktopSmokeTest {
         area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", code, false, false, false, false));
     }
 
+    private void verifyCustomCompletion() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("自定义词表"));
+        Path config = directory.resolve("completion_words.json");
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("词表练习");
+        var app = new LinkNoteApp(MockAIClient::new, false, config);
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            var dialog = openCompletionSettings(window);
+            var languages = (ComboBox<?>) dialog.lookup("#completion-languages");
+            languages.getSelectionModel().select(3);
+            var words = (ListView<?>) dialog.lookup("#completion-words");
+            assertTrue(words.getItems().contains("print"));
+            var input = (TextField) dialog.lookup("#completion-word");
+            input.setText("np.linspace");
+            ((Button) dialog.lookup("#completion-add")).fire();
+            assertTrue(words.getItems().contains("np.linspace"));
+            words.getSelectionModel().select(words.getItems().indexOf("np.linspace"));
+            input.setText("np.logspace");
+            ((Button) dialog.lookup("#completion-edit")).fire();
+            assertTrue(words.getItems().contains("np.logspace"));
+            assertFalse(words.getItems().contains("np.linspace"));
+            words.getSelectionModel().select(words.getItems().indexOf("print"));
+            ((Button) dialog.lookup("#completion-delete")).fire();
+            assertFalse(words.getItems().contains("print"));
+            ((Button) dialog.lookupButton(ButtonType.CLOSE)).fire();
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            editor(window).requestFocus();
+            return window;
+        });
+        TextArea area = onFx(() -> editor(stage));
+        await(() -> onFx(area::isFocused));
+        completeInEditor(area, "py", "", "np.lo", "(0, 2)", "np.logspace", false);
+        onFx(() -> {
+            button(stage, "#save-button").fire();
+            stage.close();
+            return null;
+        });
+        assertTrue(repository.read(note.path()).body().contains("np.logspace(0, 2)"));
+        var restarted = new LinkNoteApp(MockAIClient::new, false, config);
+        onFx(() -> {
+            var window = launch(restarted);
+            var dialog = openCompletionSettings(window);
+            ((ComboBox<?>) dialog.lookup("#completion-languages")).getSelectionModel().select(3);
+            var words = (ListView<?>) dialog.lookup("#completion-words");
+            assertTrue(words.getItems().contains("np.logspace"));
+            assertFalse(words.getItems().contains("print"));
+            ((Button) dialog.lookupButton(ButtonType.CLOSE)).fire();
+            window.close();
+            return null;
+        });
+    }
+
+    private static DialogPane openCompletionSettings(Stage stage) {
+        var menu = (MenuButton) stage.getScene().lookup("#settings-menu");
+        menu.getItems().getFirst().fire();
+        return Window.getWindows().stream().filter(Window::isShowing).map(Window::getScene)
+                .filter(java.util.Objects::nonNull).map(scene -> scene.getRoot())
+                .filter(DialogPane.class::isInstance).map(DialogPane.class::cast)
+                .filter(pane -> pane.lookup("#completion-languages") != null)
+                .findFirst().orElseThrow();
+    }
+
     private void verifyImageSharing() throws Exception {
         Path directory = Files.createDirectory(vault.resolve("图片分享原库"));
         Path before = Files.createDirectory(vault.resolve("发送者 A")).resolve("plot.png");
@@ -400,7 +468,7 @@ class DesktopSmokeTest {
         var repository = new MarkdownNoteRepository(directory);
         var note = repository.create("图片实验");
         Path zip = vault.resolve("单篇 分享.zip");
-        var app = new LinkNoteApp();
+        var app = testApp();
         Stage stage = onFx(() -> launch(app));
         onFx(() -> {
             assertTrue(stage.getScene().lookup("#image-menu").isDisabled());
@@ -509,14 +577,17 @@ class DesktopSmokeTest {
                 }
             }
         }
-        var receiver = new LinkNoteApp();
+        String shared = Files.readString(received.resolve("note.md"));
+        assertTrue(shared.startsWith("# 图片实验\n"));
+        assertFalse(shared.contains("schema_version:"));
+        var receiver = testApp();
         Stage opened = onFx(() -> {
             var window = launch(receiver);
             receiver.openFile(received.resolve("note.md"));
-            assertEquals("图片实验", title(window).getText());
             return window;
         });
-        await(() -> onFx(() -> showsTwoImages(opened)));
+        await(() -> onFx(() -> showsTwoImages(opened)
+                && renderedText(opened, "#note-preview", "h1").equals("图片实验")));
         onFx(() -> {
             opened.close();
             return null;
@@ -552,7 +623,7 @@ class DesktopSmokeTest {
             };
             requests.add(new AIRequest(prompt, delayed));
             return delayed;
-        }, true);
+        }, true, testWordFile());
         Stage stage = onFx(() -> launch(app));
         AIPanel reading = onFx(() -> {
             app.openFile(note.path());
@@ -708,7 +779,7 @@ class DesktopSmokeTest {
         assertEquals(List.of(new PaperSource(PaperField.METHOD, "ai_mock", "我们采用分层采样。", false)),
                 repository.paperSources(saved));
 
-        var reopened = new LinkNoteApp(ignored -> null, true);
+        var reopened = new LinkNoteApp(ignored -> null, true, testWordFile());
         Stage restart = onFx(() -> launch(reopened));
         onFx(() -> {
             reopened.openFile(note.path());
@@ -815,7 +886,7 @@ class DesktopSmokeTest {
         assertTrue(ImageIO.write(new BufferedImage(5, 3, BufferedImage.TYPE_INT_RGB), "png", picture.toFile()));
         var repository = new MarkdownNoteRepository(source);
         Path readingList = repository.create("阅读清单").path();
-        var app = new LinkNoteApp();
+        var app = testApp();
         Stage stage = onFx(() -> launch(app));
         onFx(() -> {
             app.openFile(readingList);
@@ -859,7 +930,7 @@ class DesktopSmokeTest {
             return null;
         });
         Path received = Files.move(source, vault.resolve("接收 目录"));
-        var reopened = new LinkNoteApp();
+        var reopened = testApp();
         Stage restarted = onFx(() -> launch(reopened));
         onFx(() -> {
             reopened.openFile(received.resolve(readingList.getFileName()));
@@ -970,6 +1041,14 @@ class DesktopSmokeTest {
                 document.querySelector('img[alt="实验图"]')?.naturalWidth === 5
                     && !!document.querySelector('.math-inline .katex')
                 """));
+    }
+
+    private Path testWordFile() {
+        return vault.resolve("settings/completion_words.json");
+    }
+
+    private LinkNoteApp testApp() {
+        return new LinkNoteApp(MockAIClient::new, false, testWordFile());
     }
 
     private static Stage launch(LinkNoteApp app) {

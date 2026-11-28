@@ -40,7 +40,7 @@ class NoteShareExporterTest {
                 + "行内代码：\u0060![代码示例](../assets/missing.png)\u0060\r\n";
         Path source = Files.writeString(notes.resolve("lab.md"), yaml + body);
         var repository = new MarkdownNoteRepository(root);
-        var exporter = new NoteShareExporter(repository, new MarkdownPreview()::imageReferences);
+        var exporter = exporter(repository);
         Path bundle = temporary.resolve("实验分享.zip");
 
         assertEquals(3, exporter.export(repository.read(source), bundle).images());
@@ -48,7 +48,7 @@ class NoteShareExporterTest {
             assertEquals(List.of("note.md", "assets/image-1.png", "assets/image-2.png", "assets/image-3.jpg"),
                     archive.stream().map(entry -> entry.getName()).toList());
             String copy = new String(archive.getInputStream(archive.getEntry("note.md")).readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(yaml + body
+            assertEquals("# 实验记录\r\n\r\n" + body
                     .replace("<../assets/folder%20a/plot.png>", "<assets/image-1.png>")
                     .replace("![B][photo]", "![B](assets/image-2.png '第二张')")
                     .replace("![同一张](../assets/folder%20a/plot.png)", "![同一张](assets/image-1.png)")
@@ -58,6 +58,29 @@ class NoteShareExporterTest {
             assertArrayEquals(Files.readAllBytes(photo), archive.getInputStream(archive.getEntry("assets/image-3.jpg")).readAllBytes());
         }
         assertEquals(yaml + body, Files.readString(source));
+    }
+
+    @Test
+    void keepsAnExistingFormattedTitleAndAddsALiteralTitleToOtherNotesWithoutImages() throws IOException {
+        var repository = new MarkdownNoteRepository(temporary);
+        var exporter = exporter(repository);
+        var note = repository.create("实验");
+        String body = "# **实验**\n\n原有正文。\n";
+        var saved = repository.save(note, note.title(), body);
+        Path bundle = temporary.resolve("reading.zip");
+        assertEquals(0, exporter.export(saved, bundle).images());
+        try (var archive = new ZipFile(bundle.toFile())) {
+            assertEquals(1, archive.size());
+            assertEquals(body, new String(archive.getInputStream(archive.getEntry("note.md")).readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertNotNull(repository.read(saved.path()).yaml());
+
+        var literal = repository.create("C++ [示例] $变量$");
+        exporter.export(literal, bundle);
+        try (var archive = new ZipFile(bundle.toFile())) {
+            var copy = new String(archive.getInputStream(archive.getEntry("note.md")).readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals("# C\\+\\+ \\[示例\\] \\$变量\\$\n", copy);
+        }
     }
 
     @Test
@@ -91,7 +114,7 @@ class NoteShareExporterTest {
     void failureReportsBadReferencesAndPreservesAnExistingArchive() throws IOException {
         var repository = new MarkdownNoteRepository(temporary);
         var original = repository.create("实验");
-        var exporter = new NoteShareExporter(repository, new MarkdownPreview()::imageReferences);
+        var exporter = exporter(repository);
         Path archive = temporary.resolve("旧分享包.zip");
         exporter.export(original, archive);
         byte[] previous = Files.readAllBytes(archive);
@@ -114,6 +137,11 @@ class NoteShareExporterTest {
         try (var paths = Files.list(temporary)) {
             assertTrue(paths.noneMatch(path -> path.getFileName().toString().startsWith(".linknote-share-")));
         }
+    }
+
+    private static NoteShareExporter exporter(MarkdownNoteRepository repository) {
+        var markdown = new MarkdownPreview();
+        return new NoteShareExporter(repository, markdown::imageReferences, markdown::hasTitleHeading);
     }
 
     private static Path picture(Path file, String format, int width, Color color) throws IOException {

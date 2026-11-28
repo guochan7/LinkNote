@@ -1,6 +1,7 @@
 package linknote.ui;
 
 import com.vladsch.flexmark.ast.HtmlInline;
+import com.vladsch.flexmark.ast.Heading;
 import com.vladsch.flexmark.ast.Image;
 import com.vladsch.flexmark.ast.ImageRef;
 import com.vladsch.flexmark.ast.Text;
@@ -17,6 +18,7 @@ import com.vladsch.flexmark.html.renderer.NodeRenderingHandler;
 import com.vladsch.flexmark.parser.Parser;
 import com.vladsch.flexmark.util.ast.Block;
 import com.vladsch.flexmark.util.ast.Document;
+import com.vladsch.flexmark.util.ast.TextCollectingVisitor;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import linknote.links.WikiReference;
 import linknote.model.MarkdownImageReference;
@@ -89,6 +91,16 @@ public final class MarkdownPreview {
             }
         }
         return List.copyOf(references);
+    }
+
+    public boolean hasTitleHeading(String markdown, String title) {
+        for (var node = parse(markdown).getFirstChild(); node != null; node = node.getNext()) {
+            if (node instanceof Heading heading && heading.getLevel() == 1
+                    && new TextCollectingVisitor().collectAndGetText(heading).strip().equals(title)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean insideImage(com.vladsch.flexmark.util.ast.Node node) {

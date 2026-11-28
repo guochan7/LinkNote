@@ -27,7 +27,7 @@ class CodeCompletionTest {
         String marked = "说明\n\n~~~cpp\nstd::co| << total_count;\n~~~\n";
         int caret = marked.indexOf('|');
         String markdown = marked.replace("|", "");
-        var candidate = new CodeCompletion().suggest(markdown, caret).getFirst();
+        var candidate = new CodeCompletion(CompletionWords::defaultWords).suggest(markdown, caret).getFirst();
         assertEquals("std::co", markdown.substring(candidate.start(), candidate.end()));
         assertEquals(marked.replace("std::co|", "std::cout"),
                 markdown.substring(0, candidate.start()) + candidate.label() + markdown.substring(candidate.end()));
@@ -67,12 +67,13 @@ class CodeCompletionTest {
         assertEquals(List.of("print"), labels("> ~~~py\n> pri|\n> ~~~"));
         assertTrue(labels("> ~~~py\n> print('x')\n\npri|").isEmpty());
         String draft = "~~~py\n";
-        assertNotNull(new CodeCompletion().blockAt(draft, draft.length()));
+        assertNotNull(new CodeCompletion(CompletionWords::defaultWords).blockAt(draft, draft.length()));
     }
 
     private static List<String> labels(String marked) {
         int caret = marked.indexOf('|');
         String markdown = marked.substring(0, caret) + marked.substring(caret + 1);
-        return new CodeCompletion().suggest(markdown, caret).stream().map(CodeCompletion.Candidate::label).toList();
+        return new CodeCompletion(CompletionWords::defaultWords).suggest(markdown, caret)
+                .stream().map(CodeCompletion.Candidate::label).toList();
     }
 }

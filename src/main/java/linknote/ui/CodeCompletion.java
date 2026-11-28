@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 final class CodeCompletion {
@@ -22,6 +23,7 @@ final class CodeCompletion {
 
     private static final Parser MARKDOWN = Parser.builder().build();
     private static final String IDENTIFIER = "([\\p{L}\\p{Nl}_$][\\p{L}\\p{N}\\p{M}_$]*)";
+    private static final Pattern QUALIFIED_NAME = Pattern.compile(IDENTIFIER + "(?:(?:\\.|::)" + IDENTIFIER + ")*");
     private static final String QUOTES = "\"(?:\\\\[^\\r\\n]|[^\"\\\\\\r\\n])*+(?:\"|(?=\\R|\\z))"
             + "|'(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])*+(?:'|(?=\\R|\\z))";
     private static final String TRIPLE_DOUBLE = "\"\"\"[\\s\\S]*?(?:\"\"\"|\\z)";
@@ -34,26 +36,31 @@ final class CodeCompletion {
     private static final int MAX_BLOCK_NAMES = 16;
 
     enum Language {
-        C(C_COMMENTS, "int double char float long short if else for while printf strlen abs"),
-        CPP(C_COMMENTS, "int double char bool float long short if else for while"
-                + " std::string std::cout std::abs std::min std::max"),
-        JAVA(C_COMMENTS + "|" + TRIPLE_DOUBLE, "int double boolean char String float long short if else for while"
-                + " System.out.println Math.abs Math.min Math.max"),
-        PYTHON(HASH_COMMENT + "|" + TRIPLE_DOUBLE + "|" + TRIPLE_SINGLE,
-                "int float str bool if elif else for while print len range abs min max"),
-        JAVASCRIPT(C_COMMENTS + "|" + JS_TEMPLATE, "let const Number String Boolean if else for while"
-                + " console.log Math.abs Math.min Math.max"),
-        OTHER(C_COMMENTS + "|" + HASH_COMMENT, "");
+        C("C", C_COMMENTS),
+        CPP("C++", C_COMMENTS),
+        JAVA("Java", C_COMMENTS + "|" + TRIPLE_DOUBLE),
+        PYTHON("Python", HASH_COMMENT + "|" + TRIPLE_DOUBLE + "|" + TRIPLE_SINGLE),
+        JAVASCRIPT("JavaScript", C_COMMENTS + "|" + JS_TEMPLATE),
+        OTHER("无词表", C_COMMENTS + "|" + HASH_COMMENT);
 
+        private final String label;
         private final Pattern tokens;
-        private final List<String> words;
 
-        Language(String nonNames, String words) {
+        Language(String label, String nonNames) {
+            this.label = label;
             this.tokens = Pattern.compile(nonNames + "|" + QUOTES + "|" + IDENTIFIER);
-            this.words = words.isEmpty() ? List.of() : List.of(words.split(" "));
         }
 
-        private static Language fromMarker(String marker) {
+        String key() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+
+        static Language fromMarker(String marker) {
             return switch (marker.toLowerCase(Locale.ROOT)) {
                 case "c" -> C;
                 case "cpp", "c++" -> CPP;
@@ -65,8 +72,17 @@ final class CodeCompletion {
         }
     }
 
+    private final Function<Language, List<String>> words;
     private String parsedText = "";
     private List<Block> blocks = List.of();
+
+    CodeCompletion(Function<Language, List<String>> words) {
+        this.words = words;
+    }
+
+    static boolean validWord(String word) {
+        return word.length() <= 96 && QUALIFIED_NAME.matcher(word).matches();
+    }
 
     Block blockAt(String text, int caret) {
         if (caret < 0 || caret > text.length()) {
@@ -106,7 +122,7 @@ final class CodeCompletion {
                 addMatching(matches, prefix, name);
             }
         }
-        for (String name : language.words) {
+        for (String name : words.apply(language)) {
             addMatching(matches, prefix, name);
         }
         var candidates = new ArrayList<Candidate>(matches.size());

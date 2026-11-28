@@ -79,6 +79,7 @@ public final class LinkNoteApp extends Application {
     private final MarkdownPreview markdown = new MarkdownPreview();
     private final Function<String, AIClient> makeMock;
     private final boolean preferMock;
+    private final Path completionWordFile;
 
     private Stage stage;
     private BorderPane view;
@@ -122,8 +123,13 @@ public final class LinkNoteApp extends Application {
     }
 
     LinkNoteApp(Function<String, AIClient> makeMock, boolean preferMock) {
+        this(makeMock, preferMock, CodeEditorCompletion.defaultWordFile());
+    }
+
+    LinkNoteApp(Function<String, AIClient> makeMock, boolean preferMock, Path completionWordFile) {
         this.makeMock = makeMock;
         this.preferMock = preferMock;
+        this.completionWordFile = completionWordFile;
     }
 
     public static void main(String[] args) {
@@ -213,8 +219,12 @@ public final class LinkNoteApp extends Application {
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
         var help = button("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
+        var configureCompletion = new MenuItem("自定义补全");
+        configureCompletion.setOnAction(event -> codeCompletion.showWordSettings(stage));
+        var settings = new MenuButton("设置", null, configureCompletion);
+        settings.setId("settings-menu");
         var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton,
-                aiMenu, imageMenu, saveButton, help);
+                aiMenu, imageMenu, saveButton, settings, help);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -322,7 +332,7 @@ public final class LinkNoteApp extends Application {
         editor.setId("note-editor");
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
-        codeCompletion = new CodeEditorCompletion(editor);
+        codeCompletion = new CodeEditorCompletion(editor, completionWordFile);
         paperEditor = new PaperEditor(this::draftChanged);
         var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
@@ -438,7 +448,8 @@ public final class LinkNoteApp extends Application {
             return;
         }
         try {
-            var result = new NoteShareExporter(repository, markdown::imageReferences).export(currentNote, output);
+            var result = new NoteShareExporter(repository, markdown::imageReferences, markdown::hasTitleHeading)
+                    .export(currentNote, output);
             status.setText("已导出 " + result.file().getFileName() + " · " + result.images() + " 张图片");
             status.setTooltip(new Tooltip(result.file().toString()));
         } catch (IOException failure) {
