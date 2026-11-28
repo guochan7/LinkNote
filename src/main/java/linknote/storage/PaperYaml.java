@@ -1,6 +1,8 @@
 package linknote.storage;
 
 import linknote.model.PaperData;
+import linknote.model.PaperField;
+import linknote.model.PaperSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -56,6 +58,71 @@ final class PaperYaml {
             fields.put("sources", new ArrayList<>());
         }
         return fields;
+    }
+
+    static List<PaperSource> readSources(Object rawPaper) throws IOException {
+        return rawSources(mapping(rawPaper).get("sources")).stream()
+                .map(PaperYaml::readSource).filter(Objects::nonNull).toList();
+    }
+
+    static void acceptSources(Map<Object, Object> paper, List<PaperSource> extracted) throws IOException {
+        var replaced = extracted.stream().map(source -> source.field().key()).collect(java.util.stream.Collectors.toSet());
+        var sources = new ArrayList<Object>();
+        for (Object raw : rawSources(paper.get("sources"))) {
+            if (raw instanceof Map<?, ?> entry && replaced.contains(entry.get("field"))
+                    && ("ai".equals(entry.get("kind")) || "ai_mock".equals(entry.get("kind")))) {
+                continue;
+            }
+            sources.add(raw);
+        }
+        for (PaperSource source : extracted) {
+            if (source.field() == PaperField.TITLE || source.locator() == null || source.locator().isBlank()
+                    || (!"ai".equals(source.kind()) && !"ai_mock".equals(source.kind()))) {
+                throw new IOException("论文提取来源无效。");
+            }
+            sources.add(Map.of("field", source.field().key(), "kind", source.kind(),
+                    "locator", source.locator(), "verified", false));
+        }
+        paper.put("sources", sources);
+        paper.put("unknown_fields", strings(paper, "unknown_fields").stream()
+                .filter(field -> !replaced.contains(field)).toList());
+    }
+
+    static void verifySource(Map<Object, Object> paper, PaperSource selected) throws IOException {
+        var sources = new ArrayList<Object>(rawSources(paper.get("sources")));
+        for (int index = 0; index < sources.size(); index++) {
+            Object raw = sources.get(index);
+            if (selected.equals(readSource(raw)) && !selected.verified()) {
+                var verified = new LinkedHashMap<Object, Object>((Map<?, ?>) raw);
+                verified.put("verified", true);
+                sources.set(index, verified);
+                paper.put("sources", sources);
+                return;
+            }
+        }
+        throw new IOException("此来源已经变化，请重新打开来源列表。");
+    }
+
+    private static List<?> rawSources(Object raw) throws IOException {
+        if (raw == null) {
+            return List.of();
+        }
+        if (raw instanceof List<?> sources) {
+            return sources;
+        }
+        throw new IOException("Paper 的 sources 须为 YAML 列表。");
+    }
+
+    private static PaperSource readSource(Object raw) {
+        if (raw instanceof Map<?, ?> entry && entry.get("kind") instanceof String kind
+                && entry.get("locator") instanceof String locator) {
+            for (PaperField field : PaperField.values()) {
+                if (field.key().equals(entry.get("field"))) {
+                    return new PaperSource(field, kind, locator, Boolean.TRUE.equals(entry.get("verified")));
+                }
+            }
+        }
+        return null;
     }
 
     private static Map<String, Object> knownFields(PaperData paper) {

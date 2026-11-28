@@ -57,7 +57,19 @@ public final class CompatibleAIClient implements AIClient {
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(payload))
                 .build();
-        return http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(this::content);
+        var response = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var result = response.thenApply(this::content);
+        result.whenComplete((value, failure) -> {
+            if (result.isCancelled()) {
+                response.cancel(true);
+            }
+        });
+        return result;
+    }
+
+    @Override
+    public void close() {
+        http.shutdownNow();
     }
 
     private String content(HttpResponse<String> response) {
@@ -92,6 +104,14 @@ public final class CompatibleAIClient implements AIClient {
             // Provider output may contain arbitrary material. The error message stays local.
         }
         throw new IllegalStateException(errorMessage);
+    }
+
+    static JsonNode parseAnswerObject(String answer) {
+        String content = answer.strip().replace("\r\n", "\n");
+        if ((content.startsWith("```json\n") || content.startsWith("```\n")) && content.endsWith("```")) {
+            content = content.substring(content.indexOf('\n') + 1, content.length() - 3).strip();
+        }
+        return parseObject(content, "模型回答不是完整的 JSON 对象。");
     }
 
     static String requireText(JsonNode object, String field) {

@@ -24,11 +24,7 @@ public final class AIProbe {
 
     static CompletableFuture<Result> run(AIClient client) {
         return client.complete(PROMPT, 512).thenApply(reply -> {
-            String content = reply.strip().replace("\r\n", "\n");
-            if ((content.startsWith("```json\n") || content.startsWith("```\n")) && content.endsWith("```")) {
-                content = content.substring(content.indexOf('\n') + 1, content.length() - 3).strip();
-            }
-            var object = CompatibleAIClient.parseObject(content, "模型回答不是完整的 JSON 对象。");
+            var object = CompatibleAIClient.parseAnswerObject(reply);
             return new Result(CompatibleAIClient.requireText(object, "text"),
                     CompatibleAIClient.requireText(object, "latex"));
         });

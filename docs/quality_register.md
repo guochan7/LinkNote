@@ -90,6 +90,8 @@ test_vault/
 | 2026-11-28 | `353fb43`，本机 Maven 与后台 JavaFX | 全量回归与桌面联动。验证搜索进入改名、冲突后回到原笔记、保存重开后的双链和图谱，以及同源递归扫描、搜索、关系的附件隔离。 | 24 项全部通过，0 失败、0 错误、0 跳过。桌面重开用例重新创建应用窗口。该源码提交的 Windows 包及团队主线验收待验证。 |
 | 2026-11-28 | 基于 `353fb43` 的本轮本地工作区，Windows Java 21 | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' test`。从「新建 Paper」录入、验证保存失败、纠正后保存。在含空格的接收目录重新创建窗口并打开，检查搜索、图片和公式，再改名并从普通笔记往返。图谱复测缩放、拖拽、超限后恢复，以及连续布局、随即切换目录。另跑 Java 候选、外部 YAML 和模拟 HTTP 认证及限流。 | 32 项全部通过，0 失败、0 错误、0 跳过。图片搬迁在本机完成。真实 AI、目标机与团队主线待验证。 |
 | 2026-11-28 | 本轮本地工作区，Windows Java 21，`DeepSeek-V4.1-Flash-1017` | 将预检输出上限从 160 调到 512，显式使用非流式响应，区分服务报文、模型 JSON 与输出截断。使用 `AIProbe --live` 发送内置公式样例，并复跑后台 JavaFX 和模拟 HTTP 全量测试。 | 真实请求退出码 0，解析到 51 字符的解释与 15 字符的 LaTeX，耗时 1745 ms。32 项回归全部通过。原格式错误的响应未保留，截断为排查推断。此记录对应接口预检，编辑器内 AI 功能按 V05 和 V11 验收。 |
+| 2026-11-28 | V05 基于 `774ca12`，Windows Java 21，Mock 与本机模拟 HTTP | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' test`。从 AI 菜单走选区总结、取消晚到、超长输入、Paper 证据审核、修改后还原以及切走后返回，模拟外部改写后的保存冲突，再正常采纳。重开窗口并核对作者、正文、搜索、反链与图谱，随后手动核验来源。 | 35 项通过，0 失败、0 错误、0 跳过。本机源代码验收完成。 |
+| 2026-11-28 | V05，Windows JavaFX，真实 `DeepSeek-V4.1-Flash-1017` | 从编辑器发送合成阅读材料，再从 Paper 粘贴合成摘要。样例给定分层采样、20 个样本和样本量较小的局限。分别从界面审核和选择保存。 | 总结保留了给定方法。Paper 保存了方法及局限和两条未核验来源，作者和 DOI 保持未知，重读 Markdown 后 UUID 和正文一致。另经任务服务测得示例总结 2179 ms、提取 4699 ms。团队主线与 Windows 发布包待复验。 |
 
 20 项回归包括 `DesktopSmokeTest` 1 项、`LinkIndexTest` 1 项、`MarkdownPreviewTest` 3 项、`NoteSearchTest` 3 项、`NoteStorageTest` 5 项和 `NoteRenameServiceTest` 7 项。重命名恢复用例通过写入未完成的操作记录模拟中断，进程中断后从应用入口恢复仍需单独验收。[JavaFX 测试](../src/test/java/linknote/DesktopSmokeTest.java) · [恢复测试](../src/test/java/linknote/storage/NoteRenameServiceTest.java)
 

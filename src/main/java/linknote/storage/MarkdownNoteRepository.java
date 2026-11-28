@@ -2,6 +2,7 @@ package linknote.storage;
 
 import linknote.model.Note;
 import linknote.model.PaperData;
+import linknote.model.PaperSource;
 import org.snakeyaml.engine.v2.api.Dump;
 import org.snakeyaml.engine.v2.api.DumpSettings;
 import org.snakeyaml.engine.v2.api.Load;
@@ -189,6 +190,30 @@ public final class MarkdownNoteRepository {
     }
 
     public Note save(Note original, String rawTitle, String newBody, PaperData paper) throws IOException {
+        return save(original, rawTitle, newBody, paper, List.of(), null);
+    }
+
+    public Note savePaperExtraction(Note original, String body, PaperData paper, List<PaperSource> sources)
+            throws IOException {
+        if (!original.isPaper() || sources.isEmpty()) {
+            throw new IOException("请选择需要在当前 Paper 保存的字段。");
+        }
+        return save(original, original.title(), body, paper, List.copyOf(sources), null);
+    }
+
+    public List<PaperSource> paperSources(Note note) throws IOException {
+        return note.isPaper() ? PaperYaml.readSources(metadata(note.yaml()).get("paper")) : List.of();
+    }
+
+    public Note verifyPaperSource(Note original, PaperSource source) throws IOException {
+        if (!original.isPaper()) {
+            throw new IOException("请先打开一篇 Paper。");
+        }
+        return save(original, original.title(), original.body(), original.paper(), List.of(), source);
+    }
+
+    private Note save(Note original, String rawTitle, String newBody, PaperData paper, List<PaperSource> extracted,
+                      PaperSource verification) throws IOException {
         if (original.isPaper() != (paper != null)) {
             throw new IOException("保存时不能更改笔记类型。");
         }
@@ -201,8 +226,15 @@ public final class MarkdownNoteRepository {
         } else {
             var fields = original.yaml() == null ? newNoteFields(original.id(), title) : metadata(original.yaml());
             fields.put("title", title);
-            if (!java.util.Objects.equals(original.paper(), paper)) {
-                fields.put("paper", PaperYaml.write(fields.get("paper"), original.paper(), paper));
+            if (!java.util.Objects.equals(original.paper(), paper) || !extracted.isEmpty() || verification != null) {
+                var paperFields = PaperYaml.write(fields.get("paper"), original.paper(), paper);
+                if (!extracted.isEmpty()) {
+                    PaperYaml.acceptSources(paperFields, extracted);
+                }
+                if (verification != null) {
+                    PaperYaml.verifySource(paperFields, verification);
+                }
+                fields.put("paper", paperFields);
             }
             if (fields.containsKey("schema_version")) {
                 fields.put("updated_at", OffsetDateTime.now().toString());

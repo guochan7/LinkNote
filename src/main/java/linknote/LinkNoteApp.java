@@ -17,6 +17,8 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.MenuButton;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
@@ -39,12 +41,20 @@ import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
+import linknote.ai.AIClient;
+import linknote.ai.MockAIClient;
+import linknote.ai.NoteSnapshot;
+import linknote.ai.PaperTask;
 import linknote.links.LinkIndex;
 import linknote.links.NoteCatalog;
 import linknote.model.Note;
+import linknote.model.PaperData;
+import linknote.model.PaperField;
+import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
+import linknote.ui.AIPanel;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
 import linknote.ui.PaperEditor;
@@ -55,12 +65,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 public final class LinkNoteApp extends Application {
     private static final Path SAMPLE_NOTE = Path.of("sample_vault", "notes", "matrix_blocking.md");
     private final MarkdownPreview markdown = new MarkdownPreview();
+    private final Function<String, AIClient> makeMock;
+    private final boolean preferMock;
 
     private Stage stage;
     private BorderPane view;
@@ -78,6 +92,10 @@ public final class LinkNoteApp extends Application {
     private Button graphButton;
     private Button renameButton;
     private Button saveButton;
+    private MenuButton aiMenu;
+    private MenuItem extractItem;
+    private MenuItem sourcesItem;
+    private AIPanel aiPanel;
     private NoteGraphView graph;
     private TitledPane backlinks;
     private VBox backlinkEntries;
@@ -87,9 +105,19 @@ public final class LinkNoteApp extends Application {
     private LinkIndex linkIndex;
     private long vaultSession;
     private long indexGeneration;
+    private long editRevision;
     private Note currentNote;
     private boolean populating;
     private boolean folderBlocked;
+
+    public LinkNoteApp() {
+        this(MockAIClient::new, false);
+    }
+
+    LinkNoteApp(Function<String, AIClient> makeMock, boolean preferMock) {
+        this.makeMock = makeMock;
+        this.preferMock = preferMock;
+    }
 
     public static void main(String[] args) {
         launch(args);
@@ -108,7 +136,7 @@ public final class LinkNoteApp extends Application {
         });
         editor.textProperty().addListener((property, oldValue, value) -> {
             if (!populating && currentNote != null) {
-                refreshDraftStatus();
+                draftChanged();
                 previewDelay.playFromStart();
             }
         });
@@ -133,6 +161,9 @@ public final class LinkNoteApp extends Application {
         stage.setOnHidden(event -> {
             previewDelay.stop();
             graph.close();
+            if (aiPanel != null) {
+                aiPanel.close();
+            }
         });
         stage.show();
     }
@@ -150,10 +181,20 @@ public final class LinkNoteApp extends Application {
         renameButton.setDisable(true);
         graphButton = button("图谱", "graph-button", this::toggleGraph);
         graphButton.setDisable(true);
+        var readingItem = new MenuItem("总结当前材料");
+        readingItem.setOnAction(event -> openAI(false));
+        extractItem = new MenuItem("提取论文信息");
+        extractItem.setOnAction(event -> openAI(true));
+        sourcesItem = new MenuItem("查看与核验来源");
+        sourcesItem.setOnAction(event -> showPaperSources());
+        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem);
+        aiMenu.setId("ai-menu");
+        aiMenu.setDisable(true);
         saveButton = button("保存", "save-button", this::saveCurrentNote);
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
-        var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton, saveButton);
+        var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton,
+                aiMenu, saveButton);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -261,7 +302,7 @@ public final class LinkNoteApp extends Application {
         editor.setId("note-editor");
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
-        paperEditor = new PaperEditor(this::refreshDraftStatus);
+        paperEditor = new PaperEditor(this::draftChanged);
         var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
         VBox.setVgrow(editor, Priority.ALWAYS);
@@ -509,6 +550,8 @@ public final class LinkNoteApp extends Application {
 
     private void blockFolder(String message) {
         folderBlocked = true;
+        aiMenu.setDisable(true);
+        notifyAIOfChange();
         showWorkspace();
         renameButton.setDisable(true);
         graphButton.setDisable(true);
@@ -578,6 +621,10 @@ public final class LinkNoteApp extends Application {
 
     private void displayNote(Note note) {
         currentNote = note;
+        editRevision++;
+        aiMenu.setDisable(false);
+        extractItem.setDisable(!note.isPaper());
+        sourcesItem.setDisable(!note.isPaper());
         populating = true;
         editor.setText(note.body());
         paperEditor.display(note.paper());
@@ -587,6 +634,7 @@ public final class LinkNoteApp extends Application {
         refreshDraftStatus();
         refreshPreview();
         showBacklinks();
+        notifyAIOfChange();
     }
 
     private void selectCurrent() {
@@ -611,6 +659,20 @@ public final class LinkNoteApp extends Application {
         return currentNote != null && (!currentNote.body().equals(editor.getText()) || paperEditor.isDirty());
     }
 
+    private void draftChanged() {
+        if (!populating && currentNote != null) {
+            editRevision++;
+            refreshDraftStatus();
+            notifyAIOfChange();
+        }
+    }
+
+    private void notifyAIOfChange() {
+        if (aiPanel != null) {
+            aiPanel.documentChanged();
+        }
+    }
+
     private void refreshDraftStatus() {
         if (!populating && currentNote != null && !folderBlocked) {
             boolean dirty = isDirty();
@@ -628,16 +690,135 @@ public final class LinkNoteApp extends Application {
         }
         try {
             var draft = paperEditor.isDirty() ? paperEditor.draft() : currentNote.paper();
-            currentNote = repository.save(currentNote, currentNote.title(), editor.getText(), draft);
-            paperEditor.markSaved(currentNote.paper());
-            replaceListedNote(currentNote);
-            refreshDraftStatus();
-            showBacklinks();
+            finishSave(repository.save(currentNote, currentNote.title(), editor.getText(), draft), false);
             return true;
         } catch (IOException exception) {
             status.setText("保存失败，草稿仍在编辑区");
             showMessage("保存失败", exception.getMessage());
             return false;
+        }
+    }
+
+    private void finishSave(Note saved, boolean refreshEditor) {
+        currentNote = saved;
+        if (refreshEditor) {
+            populating = true;
+            editor.setText(saved.body());
+            paperEditor.display(saved.paper());
+            populating = false;
+            refreshPreview();
+        } else {
+            paperEditor.markSaved(saved.paper());
+        }
+        replaceListedNote(saved);
+        refreshDraftStatus();
+        showBacklinks();
+        notifyAIOfChange();
+    }
+
+    private boolean matches(NoteSnapshot snapshot) {
+        return !folderBlocked && snapshot.isCurrent(vaultSession, currentNote, editRevision);
+    }
+
+    private void openAI(boolean paper) {
+        if (folderBlocked || currentNote == null || (paper && !currentNote.isPaper())) {
+            return;
+        }
+        PaperData paperDraft;
+        try {
+            paperDraft = paper ? paperEditor.draft() : null;
+        } catch (IOException invalidDraft) {
+            showMessage("请检查论文草稿", invalidDraft.getMessage());
+            return;
+        }
+        var range = editor.getSelection();
+        String document = editor.getText();
+        var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
+                currentNote.isPaper() ? paperEditor.snapshot() : List.of(), range.getStart(), range.getEnd());
+        String text = paper ? "" : range.getLength() > 0 ? editor.getSelectedText() : document;
+        String source = range.getLength() > 0 ? "当前选区" : "当前正文";
+        if (aiPanel != null) {
+            aiPanel.close();
+        }
+        aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), text, source, paperDraft),
+                () -> matches(snapshot),
+                (selected, scope, append, mock) -> saveExtraction(snapshot, paperDraft, selected, scope, append, mock),
+                makeMock, preferMock);
+        aiPanel.show();
+    }
+
+    private void saveExtraction(NoteSnapshot snapshot, PaperData paperDraft, List<PaperTask.Suggestion> selected,
+                                PaperTask.Scope scope, String append, boolean mock) throws IOException {
+        if (!matches(snapshot)) {
+            throw new IOException("原笔记版本已变化，请重新执行。");
+        }
+        var values = new EnumMap<PaperField, Object>(PaperField.class);
+        var sources = new ArrayList<PaperSource>();
+        for (var suggestion : selected) {
+            if (suggestion.known() && suggestion.field() != PaperField.TITLE) {
+                values.put(suggestion.field(), suggestion.value());
+                sources.add(PaperSource.ai(suggestion.field(), suggestion.evidence(), mock));
+            }
+        }
+        var paper = PaperField.merge(paperDraft, values, scope.key());
+        String body = editor.getText();
+        if (append != null) {
+            body += "\n\n## AI 提取所用材料（" + scope + "）\n\n" + append + "\n";
+        }
+        finishSave(repository.savePaperExtraction(currentNote, body, paper, sources), true);
+    }
+
+    private void showPaperSources() {
+        if (currentNote == null || !currentNote.isPaper() || folderBlocked) {
+            return;
+        }
+        if (isDirty()) {
+            showMessage("请先保存当前 Paper", "来源核验基于磁盘上已保存的论文信息。");
+            return;
+        }
+        Note expected = currentNote;
+        long sourceRevision = editRevision;
+        long sourceSession = vaultSession;
+        List<PaperSource> sources;
+        try {
+            sources = repository.paperSources(expected);
+        } catch (IOException invalid) {
+            showMessage("无法读取论文来源", invalid.getMessage());
+            return;
+        }
+        var list = new ListView<>(javafx.collections.FXCollections.observableArrayList(sources));
+        list.setId("paper-sources-list");
+        list.setPlaceholder(new Label("暂无来源记录"));
+        list.setPrefSize(570, 230);
+        list.setCellFactory(ignored -> new ListCell<>() {
+            @Override
+            protected void updateItem(PaperSource source, boolean empty) {
+                super.updateItem(source, empty);
+                setWrapText(true);
+                setText(empty || source == null ? null : source.field().label() + " · " + source.kind()
+                        + " · " + (source.verified() ? "已核验" : "未核验") + "\n" + source.locator());
+            }
+        });
+        var verify = new ButtonType("标记已核验", ButtonBar.ButtonData.OK_DONE);
+        var dialog = new Dialog<ButtonType>();
+        dialog.initOwner(stage);
+        dialog.setTitle("论文来源");
+        dialog.getDialogPane().setContent(new VBox(8, new Label("请核对选中来源和论文信息，再标记已核验。"), list));
+        dialog.getDialogPane().getButtonTypes().addAll(verify, ButtonType.CLOSE);
+        dialog.getDialogPane().lookupButton(verify).disableProperty().bind(Bindings.createBooleanBinding(() -> {
+            PaperSource selection = list.getSelectionModel().getSelectedItem();
+            return selection == null || selection.verified();
+        }, list.getSelectionModel().selectedItemProperty()));
+        if (dialog.showAndWait().orElse(ButtonType.CLOSE) == verify) {
+            if (!expected.equals(currentNote) || sourceSession != vaultSession || sourceRevision != editRevision) {
+                showMessage("论文已变化", "请重新打开来源列表进行核验。");
+                return;
+            }
+            try {
+                finishSave(repository.verifyPaperSource(expected, list.getSelectionModel().getSelectedItem()), false);
+            } catch (IOException failure) {
+                showMessage("未能保存核验状态", failure.getMessage());
+            }
         }
     }
 

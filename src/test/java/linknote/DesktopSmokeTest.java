@@ -3,9 +3,11 @@ package linknote;
 import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.MenuButton;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
@@ -15,8 +17,11 @@ import javafx.scene.web.WebView;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
+import linknote.model.PaperField;
+import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
+import linknote.ui.AIPanel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,8 +35,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -220,9 +227,201 @@ class DesktopSmokeTest {
                 return null;
             });
             verifyPaperAndPortableImage();
+            verifyAIFlows();
         } finally {
             Platform.exit();
         }
+    }
+
+    private record AIRequest(String prompt, CompletableFuture<String> answer) { }
+
+    private void verifyAIFlows() throws Exception {
+        Path folder = Files.createDirectory(vault.resolve("paper-ai"));
+        var repository = new MarkdownNoteRepository(folder);
+        var note = repository.create("阅读清单");
+        String noteBody = "仅阅读选区。未发送的正文。参见 [[采样论文]]";
+        repository.save(note, note.title(), noteBody);
+        var paper = repository.createPaper("采样论文");
+        var manual = PaperField.merge(paper.paper(), Map.of(PaperField.AUTHORS, List.of("人工作者")), null);
+        String paperBody = "个人阅读笔记，引用 [[阅读清单]]。";
+        repository.save(paper, paper.title(), paperBody, manual);
+        var requests = new LinkedBlockingQueue<AIRequest>();
+        var app = new LinkNoteApp(ignored -> (prompt, limit) -> {
+            var delayed = new CompletableFuture<String>() {
+                @Override
+                public boolean cancel(boolean interrupt) {
+                    return false;
+                }
+            };
+            requests.add(new AIRequest(prompt, delayed));
+            return delayed;
+        }, true);
+        Stage stage = onFx(() -> launch(app));
+        AIPanel reading = onFx(() -> {
+            app.openFile(note.path());
+            stage.getScene().getRoot().applyCss();
+            editor(stage).selectRange(0, "仅阅读选区。".length());
+            var panel = openAIPanel(stage, 0);
+            assertEquals("仅阅读选区。", textArea(panel, "#ai-material").getText());
+            button(panel, "#ai-send").fire();
+            return panel;
+        });
+        var summary = takeRequest(requests);
+        assertTrue(summary.prompt().contains("仅阅读选区。"));
+        assertFalse(summary.prompt().contains("未发送的正文"));
+        summary.answer().complete("要点：仅阅读选区。");
+        await(() -> onFx(() -> reading.getScene().lookup("#ai-summary") != null));
+        assertEquals(noteBody, repository.read(note.path()).body());
+        onFx(() -> {
+            assertTrue(((Label) reading.getScene().lookup("#ai-status")).getText().contains("Mock"));
+            button(reading, "#ai-send").fire();
+            button(reading, "#ai-cancel").fire();
+            return null;
+        });
+        takeRequest(requests).answer().complete("取消后晚到的回答");
+        onFx(() -> {
+            assertNull(reading.getScene().lookup("#ai-summary"));
+            assertEquals("已取消。", ((Label) reading.getScene().lookup("#ai-status")).getText());
+            return null;
+        });
+
+        String material = "我们采用分层采样。局限是样本较少。";
+        String extraction = """
+                {"fields":{
+                  "authors":{"value":["无依据的作者"],"evidence":"我们采用分层采样。","verified":true},
+                  "method":{"value":"分层采样","evidence":"我们采用分层采样。","verified":true},
+                  "limitations":{"value":["样本较少"],"evidence":"局限是样本较少。"}
+                }}
+                """;
+        AIPanel stale = onFx(() -> {
+            app.openFile(paper.path());
+            var panel = openAIPanel(stage, 1);
+            textArea(panel, "#ai-material").setText("a".repeat(12001));
+            button(panel, "#ai-send").fire();
+            assertTrue(((Label) panel.getScene().lookup("#ai-status")).getText().contains("超过"));
+            assertTrue(requests.isEmpty());
+            prepareExtraction(panel, material);
+            editor(stage).appendText("临时编辑");
+            editor(stage).setText(paperBody);
+            return panel;
+        });
+        takeRequest(requests).answer().complete(extraction);
+        await(() -> onFx(() -> stale.getScene().lookup("#ai-take-method") != null));
+        onFx(() -> {
+            assertTrue(button(stale, "#ai-adopt").isDisabled());
+            assertTrue(((Label) stale.getScene().lookup("#ai-status")).getText().contains("已变化"));
+            return null;
+        });
+
+        AIPanel switched = onFx(() -> {
+            var panel = openAIPanel(stage, 1);
+            prepareExtraction(panel, material);
+            app.openFile(note.path());
+            app.openFile(paper.path());
+            return panel;
+        });
+        takeRequest(requests).answer().complete(extraction);
+        await(() -> onFx(() -> switched.getScene().lookup("#ai-take-method") != null));
+        onFx(() -> {
+            ((CheckBox) switched.getScene().lookup("#ai-take-method")).setSelected(true);
+            assertTrue(button(switched, "#ai-adopt").isDisabled());
+            return null;
+        });
+        assertTrue(repository.paperSources(repository.read(paper.path())).isEmpty());
+
+        AIPanel attempt = onFx(() -> {
+            var panel = openAIPanel(stage, 1);
+            prepareExtraction(panel, material);
+            return panel;
+        });
+        takeRequest(requests).answer().complete(extraction);
+        await(() -> onFx(() -> attempt.getScene().lookup("#ai-take-method") != null));
+        String outside = Files.readString(paper.path()).replace("个人阅读笔记", "外部更改先保留");
+        Files.writeString(paper.path(), outside);
+        onFx(() -> {
+            assertTrue(((CheckBox) attempt.getScene().lookup("#ai-take-authors")).isDisabled());
+            ((CheckBox) attempt.getScene().lookup("#ai-take-method")).setSelected(true);
+            button(attempt, "#ai-adopt").fire();
+            assertTrue(((Label) attempt.getScene().lookup("#ai-status")).getText().contains("保存失败"));
+            assertFalse(button(attempt, "#ai-adopt").isDisabled());
+            assertEquals(paperBody, editor(stage).getText());
+            return null;
+        });
+        assertEquals(outside, Files.readString(paper.path()));
+        assertTrue(repository.paperSources(repository.read(paper.path())).isEmpty());
+
+        AIPanel accept = onFx(() -> {
+            app.openFile(paper.path());
+            var panel = openAIPanel(stage, 1);
+            prepareExtraction(panel, material);
+            return panel;
+        });
+        takeRequest(requests).answer().complete(extraction);
+        await(() -> onFx(() -> accept.getScene().lookup("#ai-take-method") != null));
+        onFx(() -> {
+            ((CheckBox) accept.getScene().lookup("#ai-take-method")).setSelected(true);
+            button(accept, "#ai-adopt").fire();
+            assertTrue(((Label) accept.getScene().lookup("#ai-status")).getText().contains("已保存"));
+            assertTrue(button(accept, "#ai-adopt").isDisabled());
+            accept.close();
+            stage.close();
+            return null;
+        });
+        var saved = repository.read(paper.path());
+        assertEquals(paper.id(), saved.id());
+        assertEquals("分层采样", saved.paper().method());
+        assertEquals(List.of("人工作者"), saved.paper().authors());
+        assertTrue(saved.paper().limitations().isEmpty());
+        assertTrue(saved.body().contains("外部更改先保留"));
+        assertFalse(saved.body().contains(material));
+        assertEquals(List.of(new PaperSource(PaperField.METHOD, "ai_mock", "我们采用分层采样。", false)),
+                repository.paperSources(saved));
+
+        var reopened = new LinkNoteApp(ignored -> null, true);
+        Stage restart = onFx(() -> launch(reopened));
+        onFx(() -> {
+            reopened.openFile(note.path());
+            search(restart).setText("采样论文");
+            searchResults(restart).getSelectionModel().selectFirst();
+            assertEquals("采样论文", title(restart).getText());
+            restart.getScene().getRoot().applyCss();
+            assertEquals("分层采样", textArea(restart, "#paper-method").getText());
+            assertEquals("引用此笔记 · 1", ((TitledPane) restart.getScene().lookup("#backlinks")).getText());
+            var verify = answerDialog("标记已核验", dialog -> {
+                var sources = (ListView<?>) dialog.lookup("#paper-sources-list");
+                assertFalse(((PaperSource) sources.getItems().getFirst()).verified());
+                sources.getSelectionModel().selectFirst();
+            });
+            ((MenuButton) restart.getScene().lookup("#ai-menu")).getItems().get(2).fire();
+            verify.join();
+            button(restart, "#graph-button").fire();
+            assertGraphSummary(restart, 2);
+            restart.close();
+            return null;
+        });
+        assertTrue(repository.paperSources(repository.read(paper.path())).getFirst().verified());
+    }
+
+    private static void prepareExtraction(AIPanel panel, String material) {
+        textArea(panel, "#ai-material").setText(material);
+        ((CheckBox) panel.getScene().lookup("#ai-field-authors")).setSelected(true);
+        button(panel, "#ai-send").fire();
+    }
+
+    private static AIRequest takeRequest(LinkedBlockingQueue<AIRequest> requests) throws InterruptedException {
+        var request = requests.poll(5, TimeUnit.SECONDS);
+        assertNotNull(request, "应该从 AI 面板提交一次请求");
+        return request;
+    }
+
+    private static AIPanel openAIPanel(Stage owner, int item) {
+        ((MenuButton) owner.getScene().lookup("#ai-menu")).getItems().get(item).fire();
+        return Window.getWindows().stream().filter(AIPanel.class::isInstance).map(AIPanel.class::cast)
+                .filter(panel -> panel.getOwner() == owner && panel.isShowing()).findFirst().orElseThrow();
+    }
+
+    private static TextArea textArea(Stage stage, String selector) {
+        return (TextArea) stage.getScene().lookup(selector);
     }
 
     private void verifyPaperAndPortableImage() throws Exception {

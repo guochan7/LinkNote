@@ -90,7 +90,7 @@ public final class PaperEditor extends TitledPane {
         savedText = snapshot();
     }
 
-    private List<String> snapshot() {
+    public List<String> snapshot() {
         return inputs.stream().map(TextInputControl::getText).toList();
     }
 

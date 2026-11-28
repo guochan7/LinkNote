@@ -50,6 +50,13 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 
 运行 `mvn test` 验证文件读写、冲突保护、链接索引和 Java 候选等规则。Windows 上运行 `mvn '-Dlinknote.desktopSmoke=true' test` 复跑实际界面的新建、保存、搜索、重命名和重开。加 `'-Dlinknote.apiLoopback=true'` 可用本机模拟 HTTP 服务复验 Chat Completions。
 
+### AI 总结与论文提取
+
+- 打开笔记并选中一段正文，选择工具栏「AI → 总结当前材料」。无选区时处理当前正文。窗口会显示本次发送的文本和模型，确认后可取消请求或复制返回的总结。
+- 打开 Paper，选择「AI → 提取论文信息」，粘贴材料，选择范围和字段。返回后对照原值与原文证据，勾选需要保存的字段。可另选是否把材料追加到正文。标题建议通过「重命名」采用。
+- 论文提取的来源初始为未核验，保存后可通过「AI → 查看与核验来源」检查。已有草稿发生变化时，重新打开 AI 窗口处理新版本。
+- 真实 API 从运行环境或项目根目录的本机 `.env` 读取设置，也可以在连接窗口填写。Mock 使用本地模拟响应，窗口和保存的来源均标明 Mock。
+
 ### AI 接口预检
 
 在 IDEA 运行 `linknote.ai.AIProbe`，程序参数使用 `--mock` 可本地验证。真实请求使用 `--live`，从运行环境读取 `LINKNOTE_AI_ENDPOINT`（完整的 Chat Completions URL）、`LINKNOTE_AI_MODEL` 与 `LINKNOTE_AI_KEY`。预检只发送内置的短公式样例，输出模式、响应长度和耗时。Key 随运行环境提供。

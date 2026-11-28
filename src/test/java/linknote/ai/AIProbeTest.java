@@ -7,10 +7,12 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,6 +31,18 @@ class AIProbeTest {
         }
         var error = assertThrows(CompletionException.class, () -> AIProbe.run(new MockAIClient("普通文本")).join());
         assertEquals("模型回答不是完整的 JSON 对象。", error.getCause().getMessage());
+    }
+
+    @Test
+    void reportsMissingCredentialsAndTimeoutSeparately() {
+        assertThrows(IllegalArgumentException.class, () -> new CompatibleAIClient(
+                URI.create("https://example.invalid/v1/chat/completions"), "", "test-model"));
+        AIClient timeout = (prompt, tokens) -> CompletableFuture.failedFuture(new HttpTimeoutException("test"));
+        try (var service = new AIService(timeout, Runnable::run, true)) {
+            var failure = assertThrows(CompletionException.class,
+                    () -> service.submit(new ReadingTask("合成材料"), null).join());
+            assertEquals("AI 请求超时。", AIService.errorMessage(failure));
+        }
     }
 
     @Test
