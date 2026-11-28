@@ -29,6 +29,12 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 
 开发范围、约束和阶段以 [V1.2 开发计划书](docs/linknote_v1_2_development_plan.md) 为准。开工及验收使用 [开发协作流程](docs/development_workflow.md) 和 [需求与验收对照表](docs/requirements_traceability.md)。已知问题、验证证据和待评审方案见 [缺陷与验证记录](docs/quality_register.md) 与 [设计决策记录](docs/design_decisions.md)。
 
+## 本地代码补全
+
+在 Markdown 围栏代码块内输入名称的开头，用上下方向键选择候选，按 Tab 插入，按 Esc 关闭。例如，在 C++ 代码块里输入 `std::co`，可以选中 `std::cout`。C、C++、Java、Python 和 JavaScript 使用各自的基础词表，代码块也会给出光标之前出现过的名称。补全可离线使用。
+
+包括无标记的代码块在内，编辑时可自动配对括号和引号、跳过光标右侧已有的闭合符，按回车沿用当前行缩进。函数候选插入函数名，参数和导入按需填写。
+
 ## 亲手验收
 
 | 操作 | 预期 |
@@ -37,6 +43,7 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 | 新建笔记并编辑正文 | 可预览标题、加粗、列表、代码、表格、`$...$` 行内公式和 `$$...$$` 独立公式。保存后修改状态消失 |
 | 点「新建 Paper」，填写「论文信息」并保存 | 关闭再打开后，结构化字段和个人正文都在。留空的字段显示为「未知」。可以按标题或正文搜索定位 |
 | 从两个目录导入同名图片，保存并导出分享包，将 ZIP 解压到另一个含中文或空格的目录 | 原笔记与包内笔记都能预览两张图。删除原库的一张图后再次导出，提示具体路径并保留已有 ZIP |
+| 在 Python 代码块输入 `pri`，选中 `print` 后按 Tab，继续输入并保存重开 | 函数名补齐，光标后的正文保留。普通段落和行内代码继续按原方式编辑 |
 | 从 A 保存 `[[B]]` 并点开，使用 B 的反链返回 | B 的反链列出 A。删除 A 的链接并保存后，B 的对应反链消失。代码中的双链保持普通文本 |
 | 在左侧搜索「缓存」，再添加一个关键词 | 标题命中排在正文命中前，多个词都匹配才显示结果。列表展示文件名和正文片段，点击结果打开笔记。保存后立即更新 |
 | 打开 B，点「重命名」，输入标题和文件名并查看影响 | 确认后保留 B 的 UUID，将当前目录中已解析的引用改为新路径，例如 `[[./new-name]]`。重开后仍可以往返跳转，反链与图谱指向改名后的笔记 |
@@ -58,7 +65,7 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 
 ## 测试
 
-运行 `mvn test` 验证文件读写、冲突保护、链接索引和 Java 候选等规则。Windows 上运行 `mvn '-Dlinknote.desktopSmoke=true' test` 复跑实际界面的新建、保存、搜索、重命名和重开。加 `'-Dlinknote.apiLoopback=true'` 可用本机模拟 HTTP 服务复验 Chat Completions。
+运行 `mvn test` 验证文件读写、冲突保护、链接索引和多语言候选等规则。Windows 上运行 `mvn '-Dlinknote.desktopSmoke=true' test` 复跑实际界面的新建、保存、搜索、重命名、代码补全和重开。加 `'-Dlinknote.apiLoopback=true'` 可用本机模拟 HTTP 服务复验 Chat Completions。
 
 ### AI 总结与论文提取
 

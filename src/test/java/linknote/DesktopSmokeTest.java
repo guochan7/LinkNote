@@ -12,6 +12,8 @@ import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.web.WebView;
@@ -232,10 +234,161 @@ class DesktopSmokeTest {
             });
             verifyPaperAndPortableImage();
             verifyImageSharing();
+            verifyEditorCodeCompletion();
             verifyAIFlows();
         } finally {
             Platform.exit();
         }
+    }
+
+    private void verifyEditorCodeCompletion() throws Exception {
+        Path directory = Files.createDirectory(vault.resolve("离线代码练习"));
+        var repository = new MarkdownNoteRepository(directory);
+        var note = repository.create("代码练习");
+        var other = repository.create("另一篇");
+        var app = new LinkNoteApp();
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            window.getScene().getRoot().applyCss();
+            window.getScene().getRoot().layout();
+            editor(window).requestFocus();
+            return window;
+        });
+        TextArea area = onFx(() -> editor(stage));
+        await(() -> onFx(area::isFocused));
+        completeInEditor(area, "c", "", "dou", " count = 2;", "double", false);
+        completeInEditor(area, "cpp", "", "std::co", " << total_count;", "std::cout", false);
+        completeInEditor(area, "java", "", "Math.ma", "(1, 3);", "Math.max", false);
+        completeInEditor(area, "python", "    price_total = 2\n", "pri", "(price_total)", "print", true);
+        completeInEditor(area, "js", "", "console.lo", "(message);", "console.log", false);
+
+        onFx(() -> {
+            placeCaret(area, "普通段落 │\n\n行内 \u0060\u0060");
+            type(area, "(");
+            assertEquals("普通段落 (\n\n行内 \u0060\u0060", area.getText());
+            placeCaret(area, "行内 \u0060│\u0060");
+            type(area, "(");
+            assertEquals("行内 \u0060(\u0060", area.getText());
+            placeCaret(area, "普通段落 pr│");
+            type(area, "i");
+            return null;
+        });
+        onFx(() -> {
+            assertNull(visibleCompletion());
+            assertEquals("普通段落 pri", area.getText());
+            placeCaret(area, "~~~python\npr│\n~~~");
+            type(area, "i");
+            return null;
+        });
+        await(() -> onFx(() -> visibleCompletion() != null));
+        onFx(() -> {
+            press(area, KeyCode.ESCAPE);
+            assertNull(visibleCompletion());
+            assertEquals("~~~python\npri\n~~~", area.getText());
+            placeCaret(area, "~~~python\npr│\n~~~");
+            type(area, "i");
+            return null;
+        });
+        await(() -> onFx(() -> visibleCompletion() != null));
+        onFx(() -> {
+            press(area, KeyCode.LEFT);
+            assertNull(visibleCompletion());
+            assertEquals("~~~python\npri\n~~~", area.getText());
+            placeCaret(area, "~~~python\npr│\n~~~");
+            type(area, "i");
+            return null;
+        });
+        await(() -> onFx(() -> visibleCompletion() != null));
+        onFx(() -> {
+            button(stage, "#save-button").fire();
+            app.openFile(other.path());
+            assertNull(visibleCompletion());
+            assertEquals("", area.getText());
+            app.openFile(note.path());
+            area.requestFocus();
+            return null;
+        });
+        await(() -> onFx(area::isFocused));
+        completeInEditor(area, "", "    total_count = 1\n", "tot", "", "total_count", false);
+        String savedText = onFx(() -> {
+            type(area, "(");
+            assertEquals(')', area.getText().charAt(area.getCaretPosition()));
+            int afterOpen = area.getCaretPosition();
+            type(area, "\"");
+            assertEquals('"', area.getText().charAt(area.getCaretPosition()));
+            type(area, "\"");
+            type(area, ")");
+            assertEquals(afterOpen + 3, area.getCaretPosition());
+            press(area, KeyCode.ENTER);
+            type(area, "[");
+            type(area, "]");
+            String body = "~~~\n    total_count = 1\n    total_count(\"\")\n    []\n~~~";
+            assertEquals(body, area.getText());
+            assertFalse(button(stage, "#save-button").isDisabled());
+            button(stage, "#save-button").fire();
+            assertTrue(button(stage, "#save-button").isDisabled());
+            stage.close();
+            return body;
+        });
+        assertEquals(savedText, repository.read(note.path()).body());
+        var reopened = new LinkNoteApp();
+        Stage window = onFx(() -> {
+            var fresh = launch(reopened);
+            reopened.openFile(note.path());
+            fresh.getScene().getRoot().applyCss();
+            fresh.getScene().getRoot().layout();
+            assertEquals(savedText, editor(fresh).getText());
+            return fresh;
+        });
+        await(() -> onFx(() -> renderedText(window, "#note-preview", "pre code").contains("total_count")));
+        onFx(() -> {
+            window.close();
+            return null;
+        });
+    }
+
+    private static void completeInEditor(TextArea area, String language, String previous, String prefix,
+                                         String suffix, String expected, boolean useDown) throws Exception {
+        String blockStart = "~~~" + language + "\n" + previous + "    ";
+        onFx(() -> {
+            placeCaret(area, blockStart + prefix.substring(0, prefix.length() - 1) + "│" + suffix + "\n~~~");
+            type(area, prefix.substring(prefix.length() - 1));
+            return null;
+        });
+        await(() -> onFx(() -> visibleCompletion() != null));
+        onFx(() -> {
+            assertTrue(area.isFocused());
+            if (useDown) {
+                press(area, KeyCode.DOWN);
+                press(area, KeyCode.UP);
+                press(area, KeyCode.DOWN);
+            }
+            press(area, KeyCode.TAB);
+            assertNull(visibleCompletion());
+            assertEquals(blockStart + expected + suffix + "\n~~~", area.getText());
+            assertEquals(blockStart.length() + expected.length(), area.getCaretPosition());
+            return null;
+        });
+    }
+
+    private static ListView<?> visibleCompletion() {
+        return Window.getWindows().stream().filter(Window::isShowing)
+                .map(window -> window.getScene().lookup("#code-completion-candidates"))
+                .filter(ListView.class::isInstance).map(view -> (ListView<?>) view).findFirst().orElse(null);
+    }
+
+    private static void placeCaret(TextArea area, String marked) {
+        area.setText(marked.replace("│", ""));
+        area.positionCaret(marked.indexOf('│'));
+    }
+
+    private static void type(TextArea area, String text) {
+        area.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, text, "", KeyCode.UNDEFINED, false, false, false, false));
+    }
+
+    private static void press(TextArea area, KeyCode code) {
+        area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", code, false, false, false, false));
     }
 
     private void verifyImageSharing() throws Exception {

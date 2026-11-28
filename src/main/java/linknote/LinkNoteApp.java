@@ -57,6 +57,7 @@ import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
 import linknote.storage.NoteShareExporter;
 import linknote.ui.AIPanel;
+import linknote.ui.CodeEditorCompletion;
 import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
@@ -88,6 +89,7 @@ public final class LinkNoteApp extends Application {
     private TextField searchField;
     private TextField title;
     private TextArea editor;
+    private CodeEditorCompletion codeCompletion;
     private PaperEditor paperEditor;
     private WebView preview;
     private Label folderLabel;
@@ -320,6 +322,7 @@ public final class LinkNoteApp extends Application {
         editor.setId("note-editor");
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
+        codeCompletion = new CodeEditorCompletion(editor);
         paperEditor = new PaperEditor(this::draftChanged);
         var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
@@ -704,6 +707,7 @@ public final class LinkNoteApp extends Application {
     }
 
     private void displayNote(Note note) {
+        codeCompletion.dismiss();
         currentNote = note;
         editRevision++;
         aiMenu.setDisable(false);
