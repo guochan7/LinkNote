@@ -94,6 +94,20 @@ class MarkdownPreviewTest {
     }
 
     @Test
+    void readOnlyPreviewPreservesFormattingWithoutLinksOrRemoteImages() {
+        String source = "# 摘要\n\n- **结论**，见 [[另一篇]] 和 [站点](https://example.invalid/)。"
+                + "\n\n![图](https://example.invalid/plot.png)\n\n<script>alert('unsafe')</script>";
+        var html = preview.renderReadOnly(source);
+        assertTrue(html.contains("<h1>摘要</h1>"));
+        assertTrue(html.contains("<strong>结论</strong>"));
+        assertTrue(html.contains("[[另一篇]]"));
+        assertFalse(html.contains("<a "));
+        assertFalse(html.contains("<img "));
+        assertFalse(html.contains("<script>alert"));
+        assertTrue(preview.render(source).contains("data-linknote-target=\"另一篇\""));
+    }
+
+    @Test
     void treatsWikiLinksInsideHtmlAsLiteralInBothPreviewAndIndex() {
         String markdown = """
                 正常 [[A]] <CoDe>**[[B]]**</cOdE> <span><em>[[C]]</em></span> <br> [[D]] <tag/> [[E]]。

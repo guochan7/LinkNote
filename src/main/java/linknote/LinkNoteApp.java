@@ -55,6 +55,7 @@ import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
 import linknote.ui.AIPanel;
+import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
 import linknote.ui.PaperEditor;
@@ -96,6 +97,7 @@ public final class LinkNoteApp extends Application {
     private MenuItem extractItem;
     private MenuItem sourcesItem;
     private AIPanel aiPanel;
+    private HelpWindow helpWindow;
     private NoteGraphView graph;
     private TitledPane backlinks;
     private VBox backlinkEntries;
@@ -164,6 +166,9 @@ public final class LinkNoteApp extends Application {
             if (aiPanel != null) {
                 aiPanel.close();
             }
+            if (helpWindow != null) {
+                helpWindow.close();
+            }
         });
         stage.show();
     }
@@ -193,8 +198,9 @@ public final class LinkNoteApp extends Application {
         saveButton = button("保存", "save-button", this::saveCurrentNote);
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
+        var help = button("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
         var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton,
-                aiMenu, saveButton);
+                aiMenu, saveButton, help);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -214,7 +220,7 @@ public final class LinkNoteApp extends Application {
         status.setId("save-status");
         status.getStyleClass().add("status");
         workspace = buildWorkspace();
-        graph = new NoteGraphView(this::openNote);
+        graph = new NoteGraphView(this::openNote, () -> showHelp(HelpWindow.Topic.GRAPH));
         return new BorderPane(welcome, toolbar, null, status, null);
     }
 
@@ -720,6 +726,13 @@ public final class LinkNoteApp extends Application {
         return !folderBlocked && snapshot.isCurrent(vaultSession, currentNote, editRevision);
     }
 
+    private void showHelp(HelpWindow.Topic topic) {
+        if (helpWindow == null) {
+            helpWindow = new HelpWindow(stage);
+        }
+        helpWindow.open(topic);
+    }
+
     private void openAI(boolean paper) {
         if (folderBlocked || currentNote == null || (paper && !currentNote.isPaper())) {
             return;
@@ -743,7 +756,7 @@ public final class LinkNoteApp extends Application {
         aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), text, source, paperDraft),
                 () -> matches(snapshot),
                 (selected, scope, append, mock) -> saveExtraction(snapshot, paperDraft, selected, scope, append, mock),
-                makeMock, preferMock);
+                makeMock, preferMock, () -> showHelp(paper ? HelpWindow.Topic.PAPER : HelpWindow.Topic.READING));
         aiPanel.show();
     }
 

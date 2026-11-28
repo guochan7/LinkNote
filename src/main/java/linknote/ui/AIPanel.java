@@ -10,6 +10,8 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
@@ -53,6 +55,9 @@ public final class AIPanel extends Stage {
     private final Function<String, AIClient> makeMock;
     private final AISettings settings;
     private final TextArea material = new TextArea();
+    private final MarkdownReadView materialPreview = new MarkdownReadView("ai-material-preview");
+    private final Tab previewTab = new Tab("预览", materialPreview.view());
+    private final Tab rawTab = new Tab("Markdown 原文", material);
     private final ComboBox<String> mode = new ComboBox<>(FXCollections.observableArrayList("真实 API", "Mock"));
     private final ComboBox<PaperTask.Scope> scope = new ComboBox<>(
             FXCollections.observableArrayList(PaperTask.Scope.values()));
@@ -69,7 +74,7 @@ public final class AIPanel extends Stage {
     private AIService service;
 
     public AIPanel(Stage owner, Context context, BooleanSupplier current, Adopter adopter,
-                   Function<String, AIClient> makeMock, boolean preferMock) {
+                   Function<String, AIClient> makeMock, boolean preferMock, Runnable openHelp) {
         this.context = context;
         this.current = current;
         this.adopter = adopter;
@@ -87,6 +92,16 @@ public final class AIPanel extends Stage {
         material.setEditable(paper());
         material.setWrapText(true);
         material.setPrefRowCount(6);
+        var materialTabs = new TabPane(previewTab, rawTab);
+        materialTabs.setId("ai-material-tabs");
+        materialTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        materialTabs.setPrefHeight(170);
+        materialTabs.getSelectionModel().select(paper() ? rawTab : previewTab);
+        previewTab.selectedProperty().addListener((obs, before, selected) -> {
+            if (selected) {
+                showMaterial();
+            }
+        });
         sending.setWrapText(true);
         status.setId("ai-status");
         status.setWrapText(true);
@@ -97,16 +112,23 @@ public final class AIPanel extends Stage {
         cancel.setDisable(true);
         apply.setDisable(true);
         settings.setMaxHeight(Region.USE_PREF_SIZE);
-        var resultScroll = new ScrollPane(output);
-        resultScroll.setFitToWidth(true);
-        resultScroll.setPrefViewportHeight(210);
-        VBox.setVgrow(resultScroll, Priority.ALWAYS);
-        var options = new HBox(9, new Label("调用模式"), mode);
+        Node resultArea = output;
+        if (paper()) {
+            var resultScroll = new ScrollPane(output);
+            resultScroll.setFitToWidth(true);
+            resultScroll.setPrefViewportHeight(210);
+            resultArea = resultScroll;
+        }
+        VBox.setVgrow(resultArea, Priority.ALWAYS);
+        var help = new Button("帮助");
+        help.setId("ai-help");
+        help.setOnAction(event -> openHelp.run());
+        var options = new HBox(9, new Label("调用模式"), mode, help);
         var root = new VBox(9, options, settings);
         if (paper()) {
             root.getChildren().addAll(new HBox(9, new Label("材料范围"), scope), selectFields());
         }
-        root.getChildren().addAll(sending, material, new HBox(9, run, cancel), status, resultScroll);
+        root.getChildren().addAll(sending, materialTabs, new HBox(9, run, cancel), status, resultArea);
         root.setPadding(new Insets(14));
         var scene = new Scene(root, 660, paper() ? 655 : 490);
         scene.getStylesheets().addAll(owner.getScene().getStylesheets());
@@ -116,10 +138,18 @@ public final class AIPanel extends Stage {
         cancel.setOnAction(event -> cancelRequest());
         mode.valueProperty().addListener((obs, before, after) -> inputChanged());
         scope.valueProperty().addListener((obs, before, after) -> inputChanged());
-        material.textProperty().addListener((obs, before, after) -> inputChanged());
+        material.textProperty().addListener((obs, before, after) -> {
+            inputChanged();
+            if (previewTab.isSelected()) {
+                showMaterial();
+            }
+        });
         settings.onChange(this::inputChanged);
         setOnHidden(event -> cancelRequest());
         updateRange();
+        if (previewTab.isSelected()) {
+            showMaterial();
+        }
     }
 
     private Node selectFields() {
@@ -148,6 +178,16 @@ public final class AIPanel extends Stage {
         String range = paper() ? "粘贴的" + scope.getValue() : context.sourceLabel();
         String target = mock() ? "Mock · 本机模拟" : settings.targetLabel();
         sending.setText("待处理 " + range + " · " + material.getText().length() + " 字符 · " + target);
+    }
+
+    private void showMaterial() {
+        String source = material.getText();
+        if (source.isBlank()) {
+            source = "请先提供待处理的文本。";
+        } else if (source.length() > AITask.MATERIAL_LIMIT) {
+            source = "材料超过 12000 字符。请切换到「Markdown 原文」查看，缩小选区或减少粘贴的内容。";
+        }
+        materialPreview.show(source);
     }
 
     private void inputChanged() {
@@ -217,18 +257,16 @@ public final class AIPanel extends Stage {
 
     private void showSummary(AIService.Result<String> result) {
         status.setText(result.mock() ? "Mock · 总结已返回" : "总结已返回");
-        var summary = new TextArea(result.value());
-        summary.setId("ai-summary");
-        summary.setEditable(false);
-        summary.setWrapText(true);
-        summary.setPrefRowCount(8);
+        var summary = new MarkdownReadView("ai-summary");
+        summary.show(result.value());
+        VBox.setVgrow(summary.view(), Priority.ALWAYS);
         var copy = new Button("复制总结");
         copy.setOnAction(event -> {
             var content = new ClipboardContent();
             content.putString(result.value());
             Clipboard.getSystemClipboard().setContent(content);
         });
-        output.getChildren().setAll(summary, copy);
+        output.getChildren().setAll(summary.view(), copy);
     }
 
     private void showSuggestions(PaperTask task, AIService.Result<List<PaperTask.Suggestion>> result) {

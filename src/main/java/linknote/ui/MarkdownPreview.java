@@ -36,6 +36,7 @@ public final class MarkdownPreview {
     private final Parser parser;
     private final MutableDataSet options;
     private final HtmlRenderer textRenderer;
+    private final HtmlRenderer readOnlyRenderer;
 
     public MarkdownPreview() {
         options = new MutableDataSet()
@@ -44,11 +45,12 @@ public final class MarkdownPreview {
                 .set(HtmlRenderer.ESCAPE_HTML, true)
                 .set(HtmlRenderer.DO_NOT_RENDER_LINKS, true);
         parser = Parser.builder(options).customInlineParserExtensionFactory(new MathSyntax.Factory()).build();
-        textRenderer = renderer(null);
+        textRenderer = renderer(null, true);
+        readOnlyRenderer = renderer(null, false);
     }
 
-    private HtmlRenderer renderer(LocalImages images) {
-        return HtmlRenderer.builder(options).nodeRendererFactory(ignored -> new LocalRenderer(images)).build();
+    private HtmlRenderer renderer(LocalImages images, boolean linkNavigation) {
+        return HtmlRenderer.builder(options).nodeRendererFactory(ignored -> new LocalRenderer(images, linkNavigation)).build();
     }
 
     public List<String> wikiTargets(String markdown) {
@@ -73,11 +75,19 @@ public final class MarkdownPreview {
     }
 
     public String render(String markdown, Path root, Path file) {
-        HtmlRenderer html = root == null ? textRenderer : renderer(new LocalImages(root, file));
+        var html = root == null ? textRenderer : renderer(new LocalImages(root, file), true);
+        return render(markdown, html, root != null);
+    }
+
+    public String renderReadOnly(String markdown) {
+        return render(markdown, readOnlyRenderer, false);
+    }
+
+    private String render(String markdown, HtmlRenderer html, boolean allowLocalImages) {
         String body = html.render(parse(markdown));
         boolean hasMath = body.contains("class=\"math-inline\"") || body.contains("class=\"math-display\"");
         String policy = hasMath ? KaTeXAssets.policy() : "default-src 'none'; style-src 'unsafe-inline'";
-        if (root != null) {
+        if (allowLocalImages) {
             policy += "; img-src data:";
         }
         return """
@@ -160,9 +170,11 @@ public final class MarkdownPreview {
 
     private static final class LocalRenderer implements NodeRenderer {
         private final LocalImages images;
+        private final boolean linkNavigation;
 
-        private LocalRenderer(LocalImages images) {
+        private LocalRenderer(LocalImages images, boolean linkNavigation) {
             this.images = images;
+            this.linkNavigation = linkNavigation;
         }
 
         @Override
@@ -195,7 +207,7 @@ public final class MarkdownPreview {
 
         private void wikiLink(WikiLink link, NodeRendererContext context, HtmlWriter html) {
             String target = wikiTarget(link);
-            if (target.isEmpty()) {
+            if (!linkNavigation || target.isEmpty()) {
                 html.text(link.getChars());
                 return;
             }

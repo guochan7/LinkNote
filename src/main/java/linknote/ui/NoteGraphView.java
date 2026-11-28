@@ -16,6 +16,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.transform.Scale;
 import linknote.links.LinkIndex;
@@ -37,6 +38,7 @@ public final class NoteGraphView extends BorderPane {
     private static final PseudoClass SELECTED = PseudoClass.getPseudoClass("selected");
     private final Label summary = new Label();
     private final Label layoutStatus = new Label();
+    private final Label hint = new Label();
     private final GraphCanvas canvas = new GraphCanvas();
     private final Scale scale = new Scale(1, 1);
     private final ScrollPane scroll = new ScrollPane(new Group(canvas));
@@ -60,7 +62,7 @@ public final class NoteGraphView extends BorderPane {
     private UUID selected;
     private boolean active;
 
-    public NoteGraphView(Consumer<Note> openNote) {
+    public NoteGraphView(Consumer<Note> openNote, Runnable openHelp) {
         this.openNote = openNote;
         setId("note-graph");
         getStyleClass().addAll("workspace", "graph-view");
@@ -75,8 +77,13 @@ public final class NoteGraphView extends BorderPane {
         zoomOut = control("−", "graph-zoom-out", () -> zoom(scale.getX() / 1.2));
         zoomIn.setAccessibleText("放大图谱");
         zoomOut.setAccessibleText("缩小图谱");
-        var header = new HBox(12, heading, summary, relayout, zoomOut, zoomIn, layoutStatus);
-        header.setAlignment(Pos.CENTER_LEFT);
+        var help = control("帮助", "graph-help", openHelp);
+        var controls = new HBox(12, heading, summary, relayout, zoomOut, zoomIn, layoutStatus, help);
+        controls.setAlignment(Pos.CENTER_LEFT);
+        hint.setId("graph-hint");
+        hint.setWrapText(true);
+        hint.getStyleClass().add("secondary");
+        var header = new VBox(7, controls, hint);
         header.getStyleClass().add("graph-header");
         setTop(header);
         canvas.getTransforms().add(scale);
@@ -102,6 +109,7 @@ public final class NoteGraphView extends BorderPane {
         layoutStatus.setText("");
         if (exceedsLimit) {
             summary.setText(notes.size() + " 篇笔记");
+            hint.setText("编辑、搜索与反链仍可使用。");
             notice.setText("图谱最多显示 " + MAX_NOTES + " 篇笔记。当前目录有 " + notes.size() + " 篇。");
             canvas.setGraph(Map.of(), Set.of());
             setCenter(noticePane);
@@ -126,6 +134,9 @@ public final class NoteGraphView extends BorderPane {
                 .filter(edge -> !edge.sourceId().equals(edge.targetId())
                         && nodes.containsKey(edge.sourceId()) && nodes.containsKey(edge.targetId())).toList());
         summary.setText(nodes.size() + " 篇笔记 · " + edges.size() + " 条关联");
+        hint.setText(edges.isEmpty()
+                ? "返回编辑并写入 [[另一篇笔记的标题]]，保存后即可看到第一条关联。双击节点可打开笔记。"
+                : "双击节点打开笔记，拖动节点调整位置。用 − 和 + 缩放。");
         canvas.setGraph(nodes, edges);
         setCenter(scroll);
         if (!nodes.isEmpty()) {
