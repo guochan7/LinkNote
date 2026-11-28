@@ -20,6 +20,8 @@ import com.vladsch.flexmark.util.ast.Document;
 import com.vladsch.flexmark.util.data.MutableDataSet;
 import linknote.links.WikiReference;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,16 +34,21 @@ public final class MarkdownPreview {
     private static final Set<String> VOID_TAGS = Set.of("area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr");
     private final Parser parser;
-    private final HtmlRenderer renderer;
+    private final MutableDataSet options;
+    private final HtmlRenderer textRenderer;
 
     public MarkdownPreview() {
-        var options = new MutableDataSet()
+        options = new MutableDataSet()
                 .set(Parser.EXTENSIONS, List.of(WikiLinkExtension.create(), TablesExtension.create()))
                 .set(WikiLinkExtension.IMAGE_LINKS, true)
                 .set(HtmlRenderer.ESCAPE_HTML, true)
                 .set(HtmlRenderer.DO_NOT_RENDER_LINKS, true);
         parser = Parser.builder(options).customInlineParserExtensionFactory(new MathSyntax.Factory()).build();
-        renderer = HtmlRenderer.builder(options).nodeRendererFactory(ignored -> new LocalRenderer()).build();
+        textRenderer = renderer(null);
+    }
+
+    private HtmlRenderer renderer(LocalImages images) {
+        return HtmlRenderer.builder(options).nodeRendererFactory(ignored -> new LocalRenderer(images)).build();
     }
 
     public List<String> wikiTargets(String markdown) {
@@ -62,9 +69,17 @@ public final class MarkdownPreview {
     }
 
     public String render(String markdown) {
-        String body = renderer.render(parse(markdown));
+        return render(markdown, null, null);
+    }
+
+    public String render(String markdown, Path root, Path file) {
+        HtmlRenderer html = root == null ? textRenderer : renderer(new LocalImages(root, file));
+        String body = html.render(parse(markdown));
         boolean hasMath = body.contains("class=\"math-inline\"") || body.contains("class=\"math-display\"");
         String policy = hasMath ? KaTeXAssets.policy() : "default-src 'none'; style-src 'unsafe-inline'";
+        if (root != null) {
+            policy += "; img-src data:";
+        }
         return """
                 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                 <meta http-equiv="Content-Security-Policy" content="%s">
@@ -80,6 +95,8 @@ public final class MarkdownPreview {
                 pre code{background:transparent;padding:0}
                 blockquote{margin-left:0;padding-left:12px;border-left:3px solid #a1c2b0;color:#456357}
                 a[data-linknote-target]{color:#166044;font-weight:600;text-decoration:underline}
+                img{max-width:100%%;height:auto}
+                .image-unavailable{color:#8b422e}
                 table{border-collapse:collapse;max-width:100%%;margin:1em 0;color:inherit}
                 td,th{border:1px solid #dce5dd;padding:5px 10px}
                 th{background:#edf4ef;text-align:left} tr:nth-child(even){background:#f7f9f6}
@@ -142,14 +159,38 @@ public final class MarkdownPreview {
     }
 
     private static final class LocalRenderer implements NodeRenderer {
+        private final LocalImages images;
+
+        private LocalRenderer(LocalImages images) {
+            this.images = images;
+        }
+
         @Override
         public Set<NodeRenderingHandler<?>> getNodeRenderingHandlers() {
             return Set.of(
                     new NodeRenderingHandler<>(WikiLink.class, this::wikiLink),
                     new NodeRenderingHandler<>(MathSyntax.Formula.class, this::formula),
                     new NodeRenderingHandler<>(WikiImage.class, (node, context, html) -> html.text(node.getChars())),
-                    new NodeRenderingHandler<>(Image.class, (node, context, html) -> html.text(node.getText())),
-                    new NodeRenderingHandler<>(ImageRef.class, (node, context, html) -> html.text(node.getText())));
+                    new NodeRenderingHandler<>(Image.class,
+                            (node, context, html) -> image(node.getText().toString(), node.getUrl().unescape(), html)),
+                    new NodeRenderingHandler<>(ImageRef.class, (node, context, html) -> {
+                        var reference = node.getReferenceNode(context.getDocument());
+                        image(node.getText().toString(), reference == null ? "" : reference.getUrl().unescape(), html);
+                    }));
+        }
+
+        private void image(String alt, String destination, HtmlWriter html) {
+            if (images == null) {
+                html.text(alt);
+                return;
+            }
+            try {
+                String dataUri = images.readDataUri(destination);
+                html.attr("alt", alt).attr("src", dataUri).withAttr().tagVoid("img");
+            } catch (IOException problem) {
+                html.attr("class", "image-unavailable").withAttr().tag("span")
+                        .text("图片无法显示（" + alt + "） · " + problem.getMessage()).tag("/span");
+            }
         }
 
         private void wikiLink(WikiLink link, NodeRendererContext context, HtmlWriter html) {

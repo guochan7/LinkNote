@@ -9,6 +9,8 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
 import javafx.stage.Window;
@@ -22,6 +24,8 @@ import org.w3c.dom.Element;
 import org.w3c.dom.events.DocumentEvent;
 import org.w3c.dom.events.EventTarget;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -215,9 +219,174 @@ class DesktopSmokeTest {
                 restarted.close();
                 return null;
             });
+            verifyPaperAndPortableImage();
         } finally {
             Platform.exit();
         }
+    }
+
+    private void verifyPaperAndPortableImage() throws Exception {
+        Path source = Files.createDirectory(vault.resolve("论文笔记"));
+        Path assets = Files.createDirectory(source.resolve("assets"));
+        Path picture = assets.resolve("实验 图.png");
+        assertTrue(ImageIO.write(new BufferedImage(5, 3, BufferedImage.TYPE_INT_RGB), "png", picture.toFile()));
+        var repository = new MarkdownNoteRepository(source);
+        Path readingList = repository.create("阅读清单").path();
+        var app = new LinkNoteApp();
+        Stage stage = onFx(() -> launch(app));
+        onFx(() -> {
+            app.openFile(readingList);
+            var name = answerDialog("确定", dialog ->
+                    ((TextField) dialog.lookup(".text-field")).setText("图像处理论文"));
+            button(stage, "#new-paper-button").fire();
+            name.join();
+            assertEquals("图像处理论文", title(stage).getText());
+            assertTrue(editor(stage).getText().contains("## 阅读材料"));
+            assertTrue(editor(stage).getText().contains("## 关联笔记"));
+            stage.getScene().getRoot().applyCss();
+            var year = (TextField) stage.getScene().lookup("#paper-year");
+            assertEquals("未知", year.getPromptText());
+            year.setText("无效年份");
+            assertFalse(button(stage, "#save-button").isDisabled());
+            var invalid = answerDialog("确定", dialog -> assertEquals("保存失败", dialog.getHeaderText()));
+            button(stage, "#save-button").fire();
+            invalid.join();
+            assertEquals("无效年份", year.getText());
+            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("保存失败"));
+            year.setText("2026");
+            ((TextArea) stage.getScene().lookup("#paper-authors")).setText("甲\n乙");
+            ((TextArea) stage.getScene().lookup("#paper-method")).setText("局部采样");
+            editor(stage).appendText("\n个人笔记：对照实验。\n\n![实验图](assets/实验%20图.png)\n\n$x^2$\n");
+            button(stage, "#save-button").fire();
+            assertTrue(button(stage, "#save-button").isDisabled());
+            return null;
+        });
+        await(() -> onFx(() -> imageAndMathReady(stage)));
+        var saved = repository.read(source.resolve("图像处理论文.md"));
+        assertEquals(List.of("甲", "乙"), saved.paper().authors());
+        assertEquals(2026, saved.paper().year());
+        assertEquals("局部采样", saved.paper().method());
+        assertNull(saved.paper().doi());
+
+        onFx(() -> {
+            app.openFile(readingList);
+            editor(stage).setText("阅读入口 [[图像处理论文]]");
+            button(stage, "#save-button").fire();
+            stage.close();
+            return null;
+        });
+        Path received = Files.move(source, vault.resolve("接收 目录"));
+        var reopened = new LinkNoteApp();
+        Stage restarted = onFx(() -> launch(reopened));
+        onFx(() -> {
+            reopened.openFile(received.resolve(readingList.getFileName()));
+            search(restarted).setText("图像处理 个人笔记");
+            assertEquals(List.of("图像处理论文"), resultTitles(searchResults(restarted)));
+            searchResults(restarted).getSelectionModel().selectFirst();
+            restarted.getScene().getRoot().applyCss();
+            assertEquals("2026", ((TextField) restarted.getScene().lookup("#paper-year")).getText());
+            assertEquals("局部采样", ((TextArea) restarted.getScene().lookup("#paper-method")).getText());
+            assertEquals("引用此笔记 · 1", ((TitledPane) restarted.getScene().lookup("#backlinks")).getText());
+            return null;
+        });
+        await(() -> onFx(() -> imageAndMathReady(restarted)));
+        onFx(() -> {
+            var rename = answerDialog("查看影响", dialog -> {
+                ((TextField) dialog.lookup("#rename-title")).setText("图像论文");
+                ((TextField) dialog.lookup("#rename-filename")).setText("image-paper");
+            });
+            var confirmation = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
+            button(restarted, "#rename-button").fire();
+            rename.join();
+            confirmation.join();
+            button(restarted, "#graph-button").fire();
+            button(restarted, "#graph-relayout").fire();
+            button(restarted, "#graph-relayout").fire();
+            return null;
+        });
+        await(() -> onFx(() -> "布局完成".equals(((Label) restarted.getScene().lookup("#graph-layout-status")).getText())));
+        onFx(() -> {
+            var root = restarted.getScene().getRoot();
+            root.applyCss();
+            root.layout();
+            var paper = graphNode(restarted, "图像论文");
+            assertTrue(paper.getStyleClass().contains("graph-paper-node"));
+            double originalWidth = paper.localToScene(paper.getBoundsInLocal()).getWidth();
+            button(restarted, "#graph-zoom-in").fire();
+            assertTrue(paper.localToScene(paper.getBoundsInLocal()).getWidth() > originalWidth);
+            var position = paper.localToScene(10, 10);
+            double x = paper.getLayoutX();
+            paper.fireEvent(new MouseEvent(MouseEvent.MOUSE_DRAGGED, position.getX() - 55, position.getY() + 5,
+                    0, 0, MouseButton.PRIMARY, 1, false, false, false, false,
+                    true, false, false, false, false, false, null));
+            root.layout();
+            assertNotEquals(x, paper.getLayoutX());
+            graphNode(restarted, "阅读清单").fire();
+            assertTrue(editor(restarted).getText().contains("[[./image-paper]]"));
+            return null;
+        });
+        await(() -> onFx(() -> previewLink(restarted, "./image-paper") != null));
+        onFx(() -> {
+            clickPreview(restarted, "./image-paper");
+            return null;
+        });
+        await(() -> onFx(() -> title(restarted).getText().equals("图像论文")));
+        var renamed = new MarkdownNoteRepository(received).read(received.resolve("image-paper.md"));
+        assertEquals(saved.id(), renamed.id());
+        assertEquals(saved.paper(), renamed.paper());
+        assertFalse(Files.exists(source));
+        onFx(() -> {
+            fireBacklink(restarted, "阅读清单");
+            assertEquals("阅读清单", title(restarted).getText());
+            return null;
+        });
+        verifyGraphLimitAndSession(reopened, restarted, received.resolve(readingList.getFileName()));
+    }
+
+    private void verifyGraphLimitAndSession(LinkNoteApp app, Stage stage, Path readingList) throws Exception {
+        Path crowded = Files.createDirectory(vault.resolve("crowded-graph"));
+        Path sample = crowded.resolve("note-0.md");
+        for (int i = 0; i <= 100; i++) {
+            Files.writeString(crowded.resolve("note-" + i + ".md"), "Graph case " + i);
+        }
+        onFx(() -> {
+            button(stage, "#graph-button").fire();
+            button(stage, "#graph-relayout").fire();
+            app.openFile(sample);
+            button(stage, "#graph-button").fire();
+            assertEquals("101 篇笔记", ((Label) stage.getScene().lookup("#graph-summary")).getText());
+            assertTrue(button(stage, "#graph-relayout").isDisabled());
+            assertTrue(stage.getScene().getRoot().lookupAll(".graph-node").isEmpty());
+            button(stage, "#graph-button").fire();
+            search(stage).setText("Graph case 100");
+            assertEquals(List.of("note-100"), resultTitles(searchResults(stage)));
+            return null;
+        });
+        Files.delete(crowded.resolve("note-100.md"));
+        onFx(() -> {
+            app.openFile(sample);
+            button(stage, "#graph-button").fire();
+            assertEquals("100 篇笔记 · 0 条关联", ((Label) stage.getScene().lookup("#graph-summary")).getText());
+            assertFalse(button(stage, "#graph-relayout").isDisabled());
+            app.openFile(readingList);
+            button(stage, "#graph-button").fire();
+            return null;
+        });
+        await(() -> onFx(() -> "布局完成".equals(((Label) stage.getScene().lookup("#graph-layout-status")).getText())));
+        onFx(() -> {
+            assertGraphSummary(stage, 1);
+            graphNode(stage, "图像论文").fire();
+            assertEquals("图像论文", title(stage).getText());
+            stage.close();
+            return null;
+        });
+    }
+
+    private static boolean imageAndMathReady(Stage stage) {
+        return Boolean.TRUE.equals(preview(stage).getEngine().executeScript("""
+                document.querySelector('img[alt="实验图"]')?.naturalWidth === 5
+                    && !!document.querySelector('.math-inline .katex')
+                """));
     }
 
     private static Stage launch(LinkNoteApp app) {

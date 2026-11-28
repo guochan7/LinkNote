@@ -68,6 +68,32 @@ class MarkdownPreviewTest {
     }
 
     @Test
+    void resolvesNestedRelativeImagesAndDeclinesMissingRemoteAndEscapingPaths(
+            @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        var folder = java.nio.file.Files.createDirectories(root.resolve("notes"));
+        var assets = java.nio.file.Files.createDirectories(root.resolve("assets"));
+        var image = new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        assertTrue(javax.imageio.ImageIO.write(image, "png", assets.resolve("本地 图.png").toFile()));
+        assertTrue(javax.imageio.ImageIO.write(image, "png", root.resolve("outside.png").toFile()));
+        String html = preview.render("""
+                ![本地](../assets/本地%20图.png)
+
+                ![引用][id]
+
+                [id]: ../assets/本地%20图.png
+
+                ![缺失](../assets/missing.png)
+
+                ![远程](https://example.invalid/test.png)
+
+                ![越界](../assets/%2e%2e/outside.png)
+                """, root, folder.resolve("report.md"));
+        assertEquals(2, html.split("src=\"data:image/png;base64,", -1).length - 1);
+        assertEquals(3, html.split("class=\"image-unavailable\"", -1).length - 1);
+        assertFalse(html.contains("https://example.invalid"));
+    }
+
+    @Test
     void treatsWikiLinksInsideHtmlAsLiteralInBothPreviewAndIndex() {
         String markdown = """
                 正常 [[A]] <CoDe>**[[B]]**</cOdE> <span><em>[[C]]</em></span> <br> [[D]] <tag/> [[E]]。

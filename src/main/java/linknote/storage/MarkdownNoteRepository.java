@@ -1,6 +1,7 @@
 package linknote.storage;
 
 import linknote.model.Note;
+import linknote.model.PaperData;
 import org.snakeyaml.engine.v2.api.Dump;
 import org.snakeyaml.engine.v2.api.DumpSettings;
 import org.snakeyaml.engine.v2.api.Load;
@@ -126,6 +127,14 @@ public final class MarkdownNoteRepository {
     }
 
     public Note create(String rawTitle) throws IOException {
+        return create(rawTitle, false);
+    }
+
+    public Note createPaper(String rawTitle) throws IOException {
+        return create(rawTitle, true);
+    }
+
+    private Note create(String rawTitle, boolean paper) throws IOException {
         String title = validTitle(rawTitle);
         String stem = UNSAFE_FILENAME.matcher(title).replaceAll("_");
         // Leave room for both a numeric suffix and the extension.
@@ -134,7 +143,28 @@ public final class MarkdownNoteRepository {
         if (stem.isEmpty() || WINDOWS_DEVICE.matcher(stem).matches()) {
             stem = "note_" + stem;
         }
-        byte[] bytes = encode(newNoteFields(UUID.randomUUID(), title), "");
+        var fields = newNoteFields(UUID.randomUUID(), title);
+        String body = "";
+        if (paper) {
+            fields.put("type", "paper");
+            fields.put("paper", PaperYaml.write(null, null, PaperData.EMPTY));
+            body = """
+                    # %s
+
+                    ## 阅读材料
+
+                    在此粘贴摘要或正文摘录。
+
+                    ## 阅读笔记
+
+                    在此记录个人理解与问题。
+
+                    ## 关联笔记
+                    """.formatted(title);
+        }
+        byte[] bytes = encode(fields, body);
+        // Validate before publishing the file, using the same parser as read().
+        Note created = decode(root.resolve(stem + ".md"), bytes);
         Path temporaryFile = Files.createTempFile(root, ".linknote-save-", ".tmp");
         try {
             Files.write(temporaryFile, bytes);
@@ -142,7 +172,8 @@ public final class MarkdownNoteRepository {
                 Path path = root.resolve(stem + (suffix == 1 ? "" : "-" + suffix) + ".md");
                 try {
                     Files.move(temporaryFile, path);
-                    return decode(path, bytes);
+                    return new Note(created.id(), created.title(), path, created.yaml(), created.body(),
+                            created.fingerprint(), created.paper());
                 } catch (FileAlreadyExistsException ignored) {
                     // Leave existing files intact, including those created by another process.
                 }
@@ -154,6 +185,13 @@ public final class MarkdownNoteRepository {
     }
 
     public Note save(Note original, String rawTitle, String newBody) throws IOException {
+        return save(original, rawTitle, newBody, original.paper());
+    }
+
+    public Note save(Note original, String rawTitle, String newBody, PaperData paper) throws IOException {
+        if (original.isPaper() != (paper != null)) {
+            throw new IOException("保存时不能更改笔记类型。");
+        }
         String title = rawTitle.equals(original.title()) ? rawTitle : validTitle(rawTitle);
         Path path = checkedNotePath(original.path());
         assertUnchanged(path, original.fingerprint());
@@ -163,6 +201,9 @@ public final class MarkdownNoteRepository {
         } else {
             var fields = original.yaml() == null ? newNoteFields(original.id(), title) : metadata(original.yaml());
             fields.put("title", title);
+            if (!java.util.Objects.equals(original.paper(), paper)) {
+                fields.put("paper", PaperYaml.write(fields.get("paper"), original.paper(), paper));
+            }
             if (fields.containsKey("schema_version")) {
                 fields.put("updated_at", OffsetDateTime.now().toString());
             }
@@ -404,7 +445,8 @@ public final class MarkdownNoteRepository {
                 throw new IOException("缺少有效 UUID。", exception);
             }
         }
-        return new Note(id, title, path, yaml, contents.substring(header.end()), fingerprint);
+        PaperData paper = "paper".equals(fields.get("type")) ? PaperYaml.read(fields.get("paper")) : null;
+        return new Note(id, title, path, yaml, contents.substring(header.end()), fingerprint, paper);
     }
 
     private static boolean supportedType(Object type) {

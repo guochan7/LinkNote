@@ -2,6 +2,7 @@ package linknote;
 
 import linknote.links.LinkIndex;
 import linknote.links.NoteCatalog;
+import linknote.model.PaperData;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.ui.MarkdownPreview;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -40,6 +42,67 @@ class NoteStorageTest {
         try (var entries = Files.list(vault)) {
             assertEquals(1, entries.count(), "保存后不留下临时文件");
         }
+    }
+
+    @Test
+    void createsEmptyPaperWithAllThreeSectionsAndReopens() throws IOException {
+        var repository = new MarkdownNoteRepository(vault);
+        var paper = repository.createPaper("阅读笔记");
+        assertEquals(PaperData.EMPTY, paper.paper());
+        for (String section : List.of("阅读材料", "阅读笔记", "关联笔记")) {
+            assertTrue(paper.body().contains("## " + section));
+        }
+        assertEquals(paper, repository.read(paper.path()));
+    }
+
+    @Test
+    void preservesPaperExtensionsAndRechecksDiskBeforeWritingFieldEdits() throws IOException {
+        Path file = vault.resolve("paper.md");
+        UUID id = UUID.randomUUID();
+        Files.writeString(file, """
+                ---
+                schema_version: 1
+                id: %s
+                type: paper
+                title: Reading
+                custom: top-level
+                paper:
+                  method: Baseline
+                  doi: 10.0000/example
+                  lab_code: X7
+                  unknown_fields: [venue, custom_research_field]
+                  sources:
+                    - {field: method, kind: user, verified: true}
+                    - {field: doi, kind: publisher, verified: true}
+                ---
+                Personal notes
+                """.formatted(id));
+        var repository = new MarkdownNoteRepository(vault);
+        var original = repository.read(file);
+        assertTrue(original.isPaper());
+        var edited = new PaperData(List.of("甲"), 2026, "Conference", original.paper().doi(), null,
+                null, "Improved", List.of(), List.of(), "abstract");
+        var saved = repository.save(original, original.title(), original.body(), edited);
+        assertEquals(edited, saved.paper());
+        assertEquals(saved, repository.read(file));
+        assertEquals(id, saved.id());
+        assertEquals("Personal notes\n", saved.body());
+        var yaml = new org.snakeyaml.engine.v2.api.Load(org.snakeyaml.engine.v2.api.LoadSettings.builder().build());
+        var header = (java.util.Map<?, ?>) yaml.loadFromString(saved.yaml());
+        var paper = (java.util.Map<?, ?>) header.get("paper");
+        assertEquals("top-level", header.get("custom"));
+        assertEquals("X7", paper.get("lab_code"));
+        var unknown = (List<?>) paper.get("unknown_fields");
+        assertTrue(unknown.containsAll(List.of("custom_research_field", "limitations")));
+        assertFalse(unknown.contains("venue"));
+        var sources = (List<?>) paper.get("sources");
+        assertEquals(false, ((java.util.Map<?, ?>) sources.get(0)).get("verified"));
+        assertEquals(true, ((java.util.Map<?, ?>) sources.get(1)).get("verified"));
+
+        String external = Files.readString(file).replace("Personal notes", "External notes");
+        Files.writeString(file, external);
+        assertThrows(IOException.class, () -> repository.save(saved, saved.title(), "Mine", edited));
+        assertEquals(external, Files.readString(file));
     }
 
     @Test

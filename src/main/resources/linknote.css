@@ -98,3 +98,7 @@
     -fx-border-radius: 6px;
 }
 .graph-node:hover { -fx-background-color: #d9eadf; }
+.graph-paper-node { -fx-background-color: #e2eafa; -fx-border-color: #8da4cc; }
+.graph-paper-node:hover { -fx-background-color: #d3e0f5; }
+.graph-node:selected { -fx-border-color: #406e86; -fx-border-width: 2px; }
+.paper-fields { -fx-padding: 8px; }

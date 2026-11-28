@@ -6,7 +6,7 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 
 在 IntelliJ IDEA 打开项目根目录的 `pom.xml`，使用 JDK 21。同步 Maven 后，在右侧 Maven 面板运行「插件 → javafx → javafx:run」。若插件项没有展开，可在 Maven 面板使用「执行 Maven 目标」，输入 `javafx:run`。已安装 Maven 的终端也可在项目根目录运行 `mvn javafx:run`。
 
-首次运行需要联网下载 Maven 依赖。公式使用随 Maven 依赖下载的 KaTeX 和字体。 [KaTeX 文档](https://katex.org/docs/api)
+项目已有的 Maven 配置与依赖缓存位于项目目录。首次解析新依赖需要联网。公式使用随 Maven 依赖下载的 KaTeX 和字体。 [KaTeX 文档](https://katex.org/docs/api)
 
 ## 三分钟演示
 
@@ -15,12 +15,18 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 3. 点预览里的「缓存局部性」，再点目标笔记下方「引用此笔记」里的「分块学习记录」，回到刚才的笔记。
 4. 退出应用，重新启动后点「打开文件」，选中刚才保存的 `.md`。检查标题、正文及双链仍可用。
 
+## 开发入口
+
+开发范围、约束和阶段以 [V1.2 开发计划书](docs/linknote_v1_2_development_plan.md) 为准。开工及验收使用 [开发协作流程](docs/development_workflow.md) 和 [需求与验收对照表](docs/requirements_traceability.md)。已知问题、验证证据和待评审方案见 [缺陷与验证记录](docs/quality_register.md) 与 [设计决策记录](docs/design_decisions.md)。
+
 ## 亲手验收
 
 | 操作 | 预期 |
 | --- | --- |
 | 从空白页打开普通 UTF-8 `.md` | 没有 YAML 的笔记也能打开，默认标题取文件名 |
 | 新建笔记并编辑正文 | 可预览标题、加粗、列表、代码、表格、`$...$` 行内公式和 `$$...$$` 独立公式。保存后修改状态消失 |
+| 点「新建 Paper」，填写「论文信息」并保存 | 关闭再打开后，结构化字段和个人正文都在。留空的字段显示为「未知」。可以按标题或正文搜索定位 |
+| 在笔记同目录建 `assets/`，放入 `plot.png`，在正文写 `![图](assets/plot.png)` | 可以预览图片。将笔记和 `assets/` 一起移到另一个目录，重新打开时仍能看到图片 |
 | 从 A 保存 `[[B]]` 并点开，使用 B 的反链返回 | B 的反链列出 A。删除 A 的链接并保存后，B 的对应反链消失。代码中的双链保持普通文本 |
 | 在左侧搜索「缓存」，再添加一个关键词 | 标题命中排在正文命中前，多个词都匹配才显示结果。列表展示文件名和正文片段，点击结果打开笔记。保存后立即更新 |
 | 打开 B，点「重命名」，输入标题和文件名并查看影响 | 确认后保留 B 的 UUID，将当前目录中已解析的引用改为新路径，例如 `[[./new-name]]`。重开后仍可以往返跳转，反链与图谱指向改名后的笔记 |
@@ -42,6 +48,10 @@ LinkNote 是一个用 Java 21 和 JavaFX 21 开发的本地 Markdown 笔记工�
 
 ## 测试
 
-运行 `mvn test` 验证文件读写、冲突保护、链接索引及重命名恢复。Windows 桌面可以运行 `mvn '-Dlinknote.desktopSmoke=true' test`，验证真实 JavaFX 窗口的新建、表格和公式渲染、保存、双链与反链、重命名后更新引用，以及关闭窗口后重新创建窗口并打开文件。
+运行 `mvn test` 验证文件读写、冲突保护、链接索引和 Java 候选等规则。Windows 上运行 `mvn '-Dlinknote.desktopSmoke=true' test` 复跑实际界面的新建、保存、搜索、重命名和重开。加 `'-Dlinknote.apiLoopback=true'` 可用本机模拟 HTTP 服务复验 Chat Completions。
+
+### AI 接口预检
+
+在 IDEA 运行 `linknote.ai.AIProbe`，程序参数使用 `--mock` 可本地验证。真实请求使用 `--live`，从运行环境读取 `LINKNOTE_AI_ENDPOINT`（完整的 Chat Completions URL）、`LINKNOTE_AI_MODEL` 与 `LINKNOTE_AI_KEY`。预检只发送内置的短公式样例，输出模式、响应长度和耗时。Key 随运行环境提供。
 
 中期范围限于本地笔记和链接，单文件最多 2 MiB。普通 Markdown 仅改正文时保留无 YAML 的文件形式，首次改标题时将标题与 UUID 写入 YAML。正式阶段仍参照 [V1.2 开发计划书](docs/linknote_v1_2_development_plan.md)。

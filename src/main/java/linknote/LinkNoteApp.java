@@ -47,6 +47,7 @@ import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
+import linknote.ui.PaperEditor;
 import org.w3c.dom.Element;
 import org.w3c.dom.events.EventTarget;
 
@@ -70,6 +71,7 @@ public final class LinkNoteApp extends Application {
     private TextField searchField;
     private TextField title;
     private TextArea editor;
+    private PaperEditor paperEditor;
     private WebView preview;
     private Label folderLabel;
     private Label status;
@@ -83,6 +85,8 @@ public final class LinkNoteApp extends Application {
     private MarkdownNoteRepository repository;
     private NoteCatalog catalog;
     private LinkIndex linkIndex;
+    private long vaultSession;
+    private long indexGeneration;
     private Note currentNote;
     private boolean populating;
     private boolean folderBlocked;
@@ -126,7 +130,10 @@ public final class LinkNoteApp extends Application {
                 event.consume();
             }
         });
-        stage.setOnHidden(event -> previewDelay.stop());
+        stage.setOnHidden(event -> {
+            previewDelay.stop();
+            graph.close();
+        });
         stage.show();
     }
 
@@ -137,7 +144,8 @@ public final class LinkNoteApp extends Application {
         HBox.setHgrow(spacer, Priority.ALWAYS);
         var open = button("打开文件", "open-button", this::chooseFile);
         var example = button("打开示例", "example-button", () -> openFile(SAMPLE_NOTE));
-        var create = button("新建笔记", "new-button", this::chooseNewNote);
+        var create = button("新建笔记", "new-button", () -> chooseNewNote(false));
+        var createPaper = button("新建 Paper", "new-paper-button", () -> chooseNewNote(true));
         renameButton = button("重命名", "rename-button", this::chooseRename);
         renameButton.setDisable(true);
         graphButton = button("图谱", "graph-button", this::toggleGraph);
@@ -145,7 +153,7 @@ public final class LinkNoteApp extends Application {
         saveButton = button("保存", "save-button", this::saveCurrentNote);
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
-        var toolbar = new HBox(9, brand, spacer, open, example, create, renameButton, graphButton, saveButton);
+        var toolbar = new HBox(9, brand, spacer, open, example, create, createPaper, renameButton, graphButton, saveButton);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -253,7 +261,8 @@ public final class LinkNoteApp extends Application {
         editor.setId("note-editor");
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
-        var editorPane = section("Markdown", editor);
+        paperEditor = new PaperEditor(this::refreshDraftStatus);
+        var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
         VBox.setVgrow(editor, Priority.ALWAYS);
 
@@ -346,11 +355,11 @@ public final class LinkNoteApp extends Application {
         }
     }
 
-    private void chooseNewNote() {
+    private void chooseNewNote(boolean paper) {
         var dialog = new TextInputDialog();
         dialog.initOwner(stage);
-        dialog.setTitle("新建笔记");
-        dialog.setHeaderText("新建 Markdown 笔记");
+        dialog.setTitle(paper ? "新建 Paper" : "新建笔记");
+        dialog.setHeaderText(paper ? "新建论文阅读笔记" : "新建 Markdown 笔记");
         dialog.setContentText("笔记标题");
         var result = dialog.showAndWait();
         if (result.isEmpty()) {
@@ -358,7 +367,7 @@ public final class LinkNoteApp extends Application {
         }
         Path directory = repository == null ? chooseNewNoteFolder() : repository.root();
         if (directory != null) {
-            createNote(directory, result.get());
+            createNote(directory, result.get(), paper);
         }
     }
 
@@ -369,7 +378,7 @@ public final class LinkNoteApp extends Application {
         return folder == null ? null : folder.toPath();
     }
 
-    void createNote(Path directory, String newTitle) {
+    private void createNote(Path directory, String newTitle, boolean paper) {
         if (!confirmLeave()) {
             return;
         }
@@ -379,7 +388,7 @@ public final class LinkNoteApp extends Application {
                 return;
             }
             var scan = next.scanFolder();
-            Note created = next.create(newTitle);
+            Note created = paper ? next.createPaper(newTitle) : next.create(newTitle);
             var updated = new ArrayList<>(scan.notes());
             updated.add(created);
             updated.sort(MarkdownNoteRepository.NOTE_ORDER);
@@ -508,15 +517,18 @@ public final class LinkNoteApp extends Application {
         searchField.setDisable(true);
         backlinks.setDisable(true);
         editor.setEditable(false);
+        paperEditor.setDisable(true);
         status.setText(message);
     }
 
     private void showFolder(MarkdownNoteRepository next, List<Note> items, Note selected, List<String> problems) {
         boolean differentFolder = repository == null || !repository.root().equals(next.root());
         repository = next;
+        vaultSession++;
         savedNotes = List.copyOf(items);
         folderBlocked = false;
         editor.setEditable(true);
+        paperEditor.setDisable(false);
         notes.setDisable(false);
         searchField.setDisable(false);
         backlinks.setDisable(false);
@@ -568,6 +580,7 @@ public final class LinkNoteApp extends Application {
         currentNote = note;
         populating = true;
         editor.setText(note.body());
+        paperEditor.display(note.paper());
         title.setText(note.title());
         populating = false;
         selectCurrent();
@@ -595,7 +608,7 @@ public final class LinkNoteApp extends Application {
     }
 
     private boolean isDirty() {
-        return currentNote != null && !currentNote.body().equals(editor.getText());
+        return currentNote != null && (!currentNote.body().equals(editor.getText()) || paperEditor.isDirty());
     }
 
     private void refreshDraftStatus() {
@@ -614,7 +627,9 @@ public final class LinkNoteApp extends Application {
             return true;
         }
         try {
-            currentNote = repository.save(currentNote, currentNote.title(), editor.getText());
+            var draft = paperEditor.isDirty() ? paperEditor.draft() : currentNote.paper();
+            currentNote = repository.save(currentNote, currentNote.title(), editor.getText(), draft);
+            paperEditor.markSaved(currentNote.paper());
             replaceListedNote(currentNote);
             refreshDraftStatus();
             showBacklinks();
@@ -639,8 +654,9 @@ public final class LinkNoteApp extends Application {
     private void rebuildLinks() {
         catalog = new NoteCatalog(repository.root(), savedNotes);
         linkIndex = new LinkIndex(catalog, savedNotes, markdown::wikiReferences);
+        indexGeneration++;
         if (view.getCenter() == graph) {
-            graph.showGraph(savedNotes, linkIndex);
+            graph.showGraph(vaultSession, indexGeneration, savedNotes, linkIndex);
         }
     }
 
@@ -648,13 +664,14 @@ public final class LinkNoteApp extends Application {
         if (view.getCenter() == graph) {
             showWorkspace();
         } else {
-            graph.showGraph(savedNotes, linkIndex);
+            graph.showGraph(vaultSession, indexGeneration, savedNotes, linkIndex);
             view.setCenter(graph);
             graphButton.setText("返回编辑");
         }
     }
 
     private void showWorkspace() {
+        graph.leave();
         view.setCenter(workspace);
         graphButton.setText("图谱");
     }
@@ -693,7 +710,7 @@ public final class LinkNoteApp extends Application {
 
     private void refreshPreview() {
         previewDelay.stop();
-        preview.getEngine().loadContent(markdown.render(editor.getText()), "text/html");
+        preview.getEngine().loadContent(markdown.render(editor.getText(), repository.root(), currentNote.path()), "text/html");
     }
 
     private void connectPreviewLinks() {
