@@ -286,8 +286,11 @@ class DesktopSmokeTest {
         var summary = takeRequest(requests);
         assertTrue(summary.prompt().contains(selectedMarkdown));
         assertFalse(summary.prompt().contains("未发送的正文"));
-        summary.answer().complete("# 要点\n\n- **仅阅读选区。**");
-        await(() -> onFx(() -> renderedText(reading, "#ai-summary", "li strong").equals("仅阅读选区。")));
+        assertTrue(summary.prompt().contains("沿用材料的主要叙述语言"));
+        assertTrue(summary.prompt().contains("行内公式用 $...$，独立公式用 $$...$$"));
+        summary.answer().complete("# 要点\n\n- **仅阅读选区。** 行内公式 $b^2$。");
+        await(() -> onFx(() -> renderedText(reading, "#ai-summary", "li strong").equals("仅阅读选区。")
+                && renderedText(reading, "#ai-summary", ".katex annotation").equals("b^2")));
         assertEquals(noteBody, repository.read(note.path()).body());
         onFx(() -> {
             assertTrue(((Label) reading.getScene().lookup("#ai-status")).getText().contains("Mock"));
