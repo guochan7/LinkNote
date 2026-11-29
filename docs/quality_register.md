@@ -104,6 +104,7 @@ test_vault/
 | 2026-11-28 | DEC-006，起始提交 `44a2697`，本机 Windows Java 21、JavaFX、Mock、本机模拟 HTTP 与真实 API | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' '-Dlinknote.liveInlineFormula=true' package`。Mock 核对快捷键、默认关闭自动、发送范围、停顿合并、缓存、候选缩短、Esc 与光标移动、Tab 后手动保存。真实调用发送一条合成勾股材料，按附近文字补出 `c^2`，从界面采纳并回读 Markdown。 | 49 项通过，0 失败、0 错误、0 跳过。T50 本机通过，旧面板与本地代码补全一并复测。团队主线和正式 Windows 包待复验。 |
 | 2026-11-29 | DEC-007，起始提交 `3a2ebb8`，本机 Windows Java 21、JavaFX、Mock 与模拟 HTTP | 首轮发现直接打开文件时的扫描范围扩大，图谱多载入了子目录。保留单层打开方式，将递归扫描放在「打开笔记库」入口。 | 原有单层流程与新增整库流程在全量复测中通过。本机模拟 HTTP 在具备回环访问的测试环境执行。 |
 | 2026-11-29 | DEC-007，`codex/vault-management-recovery`，本机 Windows Java 21 | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' test`。检查空库、跨目录重命名、删除和恢复、UUID 与路径冲突、保存冲突两种处理、磁盘已写而索引失败，以及临时 Java 子进程中断后从界面恢复。 | 51 项通过，0 失败、0 错误、0 跳过。T12、T13、T15、T16 本机通过。AI 联动使用 Mock 和模拟 HTTP，团队版本与正式 Windows 包待验。 |
+| 2026-11-29 | N01、DEC-002，起始提交 `7405c26`，本机 Windows Java 21 | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' test`。桌面覆盖导入预检、取消、确认、搜索与图谱刷新、改名和重开。存储用例核对 Paper 与自定义字段、沿用固定 UUID、外部改动、目标占用和损坏 YAML。 | 56 项通过，0 失败、0 错误、0 跳过。团队版本待验。 |
 
 早期的 20 项回归包括 `DesktopSmokeTest` 1 项、`LinkIndexTest` 1 项、`MarkdownPreviewTest` 3 项、`NoteSearchTest` 3 项、`NoteStorageTest` 5 项和 `NoteRenameServiceTest` 7 项。DEC-007 增加了进程退出后从应用入口恢复的联动测试。[JavaFX 测试](../src/test/java/linknote/DesktopSmokeTest.java) · [恢复测试](../src/test/java/linknote/storage/NoteRenameServiceTest.java)
 

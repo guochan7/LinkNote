@@ -42,6 +42,9 @@ public final class MarkdownNoteRepository {
             Pattern.compile("\\A---[ \\t]*\\n(.*?)^---[ \\t]*(?:\\n|\\z)",
                     Pattern.MULTILINE | Pattern.DOTALL);
     private static final Pattern SCHEMA_MARKER = Pattern.compile("(?m)^schema_version\\s*:");
+    private static final Pattern OPENING_DELIMITER = Pattern.compile("\\A---[ \\t]*\\n");
+    private static final Pattern YAML_FIELD = Pattern.compile(
+            "(?:[ \\t]*#[^\\n]*\\n)*[ \\t]*(?:[\\p{L}\\p{N}_-][\\p{L}\\p{N}_ .-]*|\"[^\"\\n]+\"|'[^'\\n]+')[ \\t]*:(?:\\s|$)");
     private static final Pattern RENAME_STEM = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}");
     private static final Pattern UNSAFE_FILENAME = Pattern.compile("[\\\\/:*?\"<>|]");
     private static final Pattern WINDOWS_DEVICE =
@@ -77,7 +80,11 @@ public final class MarkdownNoteRepository {
     }
 
     public ScanResult scanWorkspace() throws IOException {
-        return entireVault ? scan() : scanFolder();
+        return scanWorkspace(null);
+    }
+
+    private ScanResult scanWorkspace(Path skipped) throws IOException {
+        return scan(entireVault ? Integer.MAX_VALUE : 1, skipped);
     }
 
     public Path root() {
@@ -88,14 +95,14 @@ public final class MarkdownNoteRepository {
     }
 
     public ScanResult scanFolder() throws IOException {
-        return scan(1);
+        return scan(1, null);
     }
 
     public ScanResult scan() throws IOException {
-        return scan(Integer.MAX_VALUE);
+        return scan(Integer.MAX_VALUE, null);
     }
 
-    private ScanResult scan(int depth) throws IOException {
+    private ScanResult scan(int depth, Path skipped) throws IOException {
         List<Note> notes = new ArrayList<>();
         List<String> problems = new ArrayList<>();
         List<Path> folders = new ArrayList<>();
@@ -111,7 +118,7 @@ public final class MarkdownNoteRepository {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                if (attributes.isRegularFile() && isNotePath(file)) {
+                if (!file.equals(skipped) && attributes.isRegularFile() && isNotePath(file)) {
                     try {
                         notes.add(read(file));
                     } catch (IOException exception) {
@@ -148,6 +155,100 @@ public final class MarkdownNoteRepository {
     public Note read(Path file) throws IOException {
         Path path = checkedNotePath(file);
         return decode(path, readBytes(path));
+    }
+
+    public record ImportResult(Note note, ScanResult scanBeforeWrite) { }
+
+    public final class ImportPlan {
+        private final Path source;
+        private final String sourceFingerprint;
+        private final Note note;
+        private final byte[] contents;
+        private final List<String> addedFields;
+
+        private ImportPlan(Note source, Note note, byte[] contents, List<String> addedFields) {
+            this.source = source.path();
+            this.sourceFingerprint = source.fingerprint();
+            this.note = note;
+            this.contents = contents;
+            this.addedFields = List.copyOf(addedFields);
+        }
+
+        public Path source() { return source; }
+        public Note note() { return note; }
+        public List<String> addedFields() { return addedFields; }
+
+        public ImportResult save() throws IOException {
+            if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) || !source.equals(source.toRealPath())) {
+                throw new ModifiedNoteException(source);
+            }
+            assertUnchanged(source, sourceFingerprint);
+            var scan = checkImportDestination(source, note);
+            if (source.equals(note.path())) {
+                replaceContents(source, sourceFingerprint, contents);
+            } else {
+                assertUnchanged(source, sourceFingerprint);
+                publishContents(note.path(), contents);
+            }
+            return new ImportResult(note, scan);
+        }
+    }
+
+    public ImportPlan prepareImport(Path file, Path directory) throws IOException {
+        Path source = file.toRealPath();
+        if (source.getFileName() == null || !source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".md")
+                || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) || internalPath(source)) {
+            throw new IOException("请选择要导入的 Markdown 文件。");
+        }
+        boolean inPlace = source.startsWith(root);
+        if (inPlace && !entireVault && !source.getParent().equals(root)) {
+            throw new IOException("请先打开包含该文件的整库目录，再为子目录中的笔记补齐字段。");
+        }
+        Path destination = targetNotePath(inPlace ? source : checkedDirectory(directory).resolve(source.getFileName()));
+        byte[] bytes = readBytes(source);
+        Note original = decode(source, bytes);
+        Map<String, Object> fields = original.yaml() == null ? new LinkedHashMap<>() : metadata(original.yaml());
+        var addedFields = new ArrayList<String>();
+        boolean managed = fields.containsKey("schema_version");
+        if (!managed) {
+            UUID id = inPlace ? original.id() : UUID.randomUUID();
+            if (fields.containsKey("id")) {
+                id = readId(fields.get("id"));
+            }
+            if (fields.containsKey("type") && !supportedType(fields.get("type"))) {
+                throw new IOException("原有 type 字段与 LinkNote 的笔记类型冲突，请先检查其含义。");
+            }
+            if (fields.containsKey("title") && (!(fields.get("title") instanceof String title) || title.isBlank())) {
+                throw new IOException("原有 title 字段必须是非空文字。");
+            }
+            var defaults = newNoteFields(id, validTitle(original.title()));
+            for (var entry : defaults.entrySet()) {
+                if (!fields.containsKey(entry.getKey())) {
+                    fields.put(entry.getKey(), entry.getValue());
+                    addedFields.add(entry.getKey());
+                }
+            }
+            bytes = encode(fields, original.body());
+        }
+        var imported = decode(destination, bytes);
+        checkImportDestination(source, imported);
+        if (inPlace && managed) {
+            throw new IOException("该文件已经是当前库里具有固定 UUID 的笔记。");
+        }
+        return new ImportPlan(original, imported, bytes, addedFields);
+    }
+
+    private ScanResult checkImportDestination(Path source, Note note) throws IOException {
+        boolean inPlace = source.equals(note.path());
+        targetNotePath(note.path());
+        var scan = scanWorkspace(inPlace ? source : null);
+        if (scan.ids().contains(note.id())) {
+            throw new IOException("笔记库已有相同的 UUID（" + note.id() + "）。请先确认哪篇笔记保留这个编号。");
+        }
+        if (!inPlace) {
+            requireVacant(note.path());
+        }
+        return scan;
     }
 
     public Note create(String rawTitle) throws IOException {
@@ -531,8 +632,12 @@ public final class MarkdownNoteRepository {
         String fingerprint = fingerprint(bytes);
         var header = FRONT_MATTER.matcher(contents);
         if (!header.find()) {
-            if (contents.startsWith("---\nschema_version:")) {
-                throw new IOException("LinkNote 元数据缺少结束分隔线。");
+            var opening = OPENING_DELIMITER.matcher(contents);
+            if (opening.find()) {
+                String start = contents.substring(opening.end(), firstParagraphEnd(contents, opening.end()));
+                if (!start.startsWith("\n") && looksLikeMetadata(start)) {
+                    throw new IOException("YAML 元数据缺少结束分隔线。");
+                }
             }
             return new Note(id, title, path, null, contents, fingerprint);
         }
@@ -542,7 +647,7 @@ public final class MarkdownNoteRepository {
         try {
             fields = metadata(yaml);
         } catch (IOException exception) {
-            if (SCHEMA_MARKER.matcher(yaml).find()) {
+            if (looksLikeMetadata(yaml)) {
                 throw exception;
             }
             return new Note(id, title, path, null, contents, fingerprint);
@@ -562,18 +667,33 @@ public final class MarkdownNoteRepository {
             if (!(fieldTitle instanceof String named) || named.isBlank()) {
                 throw new IOException("缺少有效标题。");
             }
-            try {
-                String rawId = String.valueOf(fields.get("id"));
-                id = UUID.fromString(rawId);
-                if (!id.toString().equalsIgnoreCase(rawId)) {
-                    throw new IllegalArgumentException();
-                }
-            } catch (IllegalArgumentException exception) {
-                throw new IOException("缺少有效 UUID。", exception);
-            }
+            id = readId(fields.get("id"));
         }
         PaperData paper = "paper".equals(fields.get("type")) ? PaperYaml.read(fields.get("paper")) : null;
         return new Note(id, title, path, yaml, contents.substring(header.end()), fingerprint, paper);
+    }
+
+    private static int firstParagraphEnd(String text, int start) {
+        int separator = text.indexOf("\n\n", start);
+        return separator >= 0 ? separator : text.length();
+    }
+
+    private static boolean looksLikeMetadata(String text) {
+        return SCHEMA_MARKER.matcher(text).find() || YAML_FIELD.matcher(text.stripLeading()).lookingAt()
+                || (text.stripLeading().startsWith("{") && text.contains(":"));
+    }
+
+    private static UUID readId(Object field) throws IOException {
+        try {
+            String rawId = String.valueOf(field);
+            UUID id = UUID.fromString(rawId);
+            if (!id.toString().equalsIgnoreCase(rawId)) {
+                throw new IllegalArgumentException();
+            }
+            return id;
+        } catch (IllegalArgumentException exception) {
+            throw new IOException("id 字段缺少有效 UUID。", exception);
+        }
     }
 
     private static boolean supportedType(Object type) {

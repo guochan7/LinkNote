@@ -115,6 +115,7 @@ public final class LinkNoteApp extends Application {
     private MenuItem restoreNoteItem;
     private MenuItem createFolderItem;
     private MenuItem refreshVaultItem;
+    private MenuItem importMarkdownItem;
     private AIPanel aiPanel;
     private HelpWindow helpWindow;
     private NoteGraphView graph;
@@ -219,6 +220,14 @@ public final class LinkNoteApp extends Application {
         var open = button("打开文件", "open-button", this::chooseFile);
         var openVault = new MenuItem("打开笔记库");
         openVault.setOnAction(event -> chooseVault());
+        importMarkdownItem = new MenuItem("导入 Markdown");
+        importMarkdownItem.setDisable(true);
+        importMarkdownItem.setOnAction(event -> {
+            Path file = chooseMarkdownFile("选择要导入的 Markdown 文件");
+            if (file != null) {
+                importMarkdown(file);
+            }
+        });
         refreshVaultItem = new MenuItem("刷新笔记库");
         refreshVaultItem.setDisable(true);
         refreshVaultItem.setOnAction(event -> refreshVault());
@@ -231,7 +240,7 @@ public final class LinkNoteApp extends Application {
         restoreNoteItem = new MenuItem("恢复已删除笔记");
         restoreNoteItem.setDisable(true);
         restoreNoteItem.setOnAction(event -> chooseRestoreNote());
-        var vaultMenu = new MenuButton("笔记库", null, openVault, refreshVaultItem, createFolderItem,
+        var vaultMenu = new MenuButton("笔记库", null, openVault, importMarkdownItem, refreshVaultItem, createFolderItem,
                 removeNoteItem, restoreNoteItem);
         vaultMenu.setId("vault-menu");
         var example = button("打开示例", "example-button", () -> openFile(SAMPLE_NOTE));
@@ -460,16 +469,70 @@ public final class LinkNoteApp extends Application {
     }
 
     private void chooseFile() {
+        Path file = chooseMarkdownFile("打开 Markdown 文件");
+        if (file != null) {
+            openFile(file);
+        }
+    }
+
+    private Path chooseMarkdownFile(String caption) {
         var chooser = new FileChooser();
-        chooser.setTitle("打开 Markdown 文件");
+        chooser.setTitle(caption);
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Markdown (*.md)", "*.md", "*.MD"));
         if (repository != null && Files.isDirectory(repository.root())) {
             chooser.setInitialDirectory(repository.root().toFile());
         }
         var file = chooser.showOpenDialog(stage);
-        if (file != null) {
-            openFile(file.toPath());
+        return file == null ? null : file.toPath();
+    }
+
+    // Also used by the desktop test after supplying a file choice.
+    void importMarkdown(Path file) {
+        if (repository == null || folderBlocked || indexStale) {
+            return;
         }
+        try {
+            var plan = repository.prepareImport(file, selectedFolder);
+            if (!confirmMarkdownImport(plan) || !confirmLeave()) {
+                return;
+            }
+            var result = plan.save();
+            showFolder(repository, result.scanBeforeWrite(), result.note());
+            if (!indexStale) {
+                status.setText("已导入 · " + result.note().path().getFileName());
+            }
+        } catch (IOException failure) {
+            showMessage("无法导入 Markdown", file + "\n\n" + failure.getMessage());
+        }
+    }
+
+    private boolean confirmMarkdownImport(MarkdownNoteRepository.ImportPlan plan) {
+        var note = plan.note();
+        var confirm = new ButtonType("确认导入", ButtonBar.ButtonData.OK_DONE);
+        var dialog = new Alert(Alert.AlertType.CONFIRMATION, "", confirm, ButtonType.CANCEL);
+        dialog.initOwner(stage);
+        dialog.setHeaderText("导入预检 · " + note.title());
+        dialog.setResizable(true);
+        var details = new Label("源文件 · " + plan.source() + "\n保存到 · " + note.path()
+                + "\n笔记类型 · " + (note.isPaper() ? "Paper" : "Note") + "\nUUID · " + note.id()
+                + (plan.addedFields().isEmpty() ? "\n沿用现有字段" : "\n补齐字段 · " + String.join("、", plan.addedFields())));
+        details.setWrapText(true);
+        String body = note.body();
+        int previewEnd = body.offsetByCodePoints(0, Math.min(body.codePointCount(0, body.length()), 4000));
+        var previewText = new TextArea(body.substring(0, previewEnd));
+        previewText.setId("import-markdown-preview");
+        previewText.setEditable(false);
+        previewText.setWrapText(true);
+        previewText.setPrefSize(530, 200);
+        var panel = new VBox(8, details, new Label(previewEnd == body.length() ? "正文预览" : "正文预览（前 4000 字符）"),
+                previewText);
+        if (!plan.source().getParent().equals(note.path().getParent()) && !markdown.imageReferences(body).isEmpty()) {
+            var hint = new Label("正文中的图片链接会原样保留。导入后，相对路径从目标文件夹解析。");
+            hint.setWrapText(true);
+            panel.getChildren().add(hint);
+        }
+        dialog.getDialogPane().setContent(panel);
+        return dialog.showAndWait().orElse(ButtonType.CANCEL) == confirm;
     }
 
     private void chooseVault() {
@@ -874,6 +937,7 @@ public final class LinkNoteApp extends Application {
         createFolderItem.setDisable(true);
         removeNoteItem.setDisable(true);
         restoreNoteItem.setDisable(true);
+        importMarkdownItem.setDisable(true);
         saveButton.setDisable(true);
         notes.setDisable(true);
         searchField.setDisable(true);
@@ -1359,6 +1423,7 @@ public final class LinkNoteApp extends Application {
         renameButton.setDisable(unavailable || currentNote == null);
         removeNoteItem.setDisable(unavailable || currentNote == null);
         restoreNoteItem.setDisable(unavailable);
+        importMarkdownItem.setDisable(unavailable);
         backlinks.setDisable(unavailable);
     }
 

@@ -244,6 +244,7 @@ class DesktopSmokeTest {
             verifyImageSharing();
             verifyEditorCodeCompletion();
             verifyVaultManagementAndSaveRecovery();
+            verifyMarkdownImport();
             verifyRecoveryAfterProcessExit();
             verifyCustomCompletion();
             verifyAIFlows();
@@ -389,6 +390,85 @@ class DesktopSmokeTest {
         });
     }
 
+    private void verifyMarkdownImport() throws Exception {
+        Path root = Files.createDirectory(vault.resolve("导入笔记库"));
+        var repository = new MarkdownNoteRepository(root);
+        var sourceNote = repository.create("阅读清单");
+        repository.save(sourceNote, sourceNote.title(), "[[算法]]");
+        Path downloaded = Files.createDirectory(vault.resolve("下载"));
+        Path source = downloaded.resolve("算法.md");
+        Path conflict = downloaded.resolve("冲突.md");
+        String body = "# 排序\n\n外部导入测试";
+        Files.writeString(source, body);
+        Files.writeString(conflict, "---\nid: foreign-1\n---\n内容");
+        var app = testApp();
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openVault(root);
+            assertFalse(vaultMenuItem(window, "导入 Markdown").isDisable());
+            var cancel = answerDialog("取消", dialog -> {
+                assertEquals("导入预检 · 算法", dialog.getHeaderText());
+                assertEquals(body, ((TextArea) dialog.lookup("#import-markdown-preview")).getText());
+            });
+            app.importMarkdown(source);
+            cancel.join();
+            assertEquals(sourceNote.title(), title(window).getText());
+            return window;
+        });
+        Path importedPath = root.resolve("算法.md");
+        assertFalse(Files.exists(importedPath));
+        onFx(() -> {
+            var confirm = answerDialog("确认导入", dialog -> assertEquals("导入预检 · 算法", dialog.getHeaderText()));
+            app.importMarkdown(source);
+            confirm.join();
+            assertEquals("算法", title(stage).getText());
+            assertEquals(body, editor(stage).getText());
+            search(stage).setText("外部导入测试");
+            assertEquals(List.of("算法"), resultTitles(searchResults(stage)));
+            button(stage, "#graph-button").fire();
+            assertGraphSummary(stage, 1);
+            button(stage, "#graph-button").fire();
+            search(stage).clear();
+            return null;
+        });
+        var imported = repository.read(importedPath);
+        assertTrue(imported.yaml().contains(imported.id().toString()));
+        assertEquals(body, Files.readString(source));
+        onFx(() -> {
+            var warning = answerDialog("确定", dialog -> {
+                assertEquals("无法导入 Markdown", dialog.getHeaderText());
+                assertTrue(dialog.getContentText().contains("冲突.md"));
+                assertTrue(dialog.getContentText().contains("id"));
+            });
+            app.importMarkdown(conflict);
+            warning.join();
+            assertEquals("算法", title(stage).getText());
+            var rename = answerDialog("查看影响", dialog -> {
+                ((TextField) dialog.lookup("#rename-title")).setText("排序算法");
+                ((TextField) dialog.lookup("#rename-filename")).setText("sort");
+            });
+            var confirm = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
+            button(stage, "#rename-button").fire();
+            rename.join();
+            confirm.join();
+            stage.close();
+            return null;
+        });
+        assertFalse(Files.exists(root.resolve("冲突.md")));
+        assertEquals(imported.id(), repository.read(root.resolve("sort.md")).id());
+        assertEquals("[[./sort]]", repository.read(sourceNote.path()).body());
+        onFx(() -> {
+            var reopened = testApp();
+            var window = launch(reopened);
+            reopened.openVault(root);
+            reopened.openFile(root.resolve("sort.md"));
+            fireBacklink(window, "阅读清单");
+            assertEquals("[[./sort]]", editor(window).getText());
+            window.close();
+            return null;
+        });
+    }
+
     private void verifyRecoveryAfterProcessExit() throws Exception {
         Path root = Files.createDirectory(vault.resolve("进程中断恢复"));
         Path source = Files.createDirectory(root.resolve("refs")).resolve("source.md");
@@ -425,8 +505,12 @@ class DesktopSmokeTest {
     }
 
     private static void vaultAction(Stage stage, String caption) {
-        ((MenuButton) stage.getScene().lookup("#vault-menu")).getItems().stream()
-                .filter(item -> item.getText().equals(caption)).findFirst().orElseThrow().fire();
+        vaultMenuItem(stage, caption).fire();
+    }
+
+    private static javafx.scene.control.MenuItem vaultMenuItem(Stage stage, String caption) {
+        return ((MenuButton) stage.getScene().lookup("#vault-menu")).getItems().stream()
+                .filter(item -> item.getText().equals(caption)).findFirst().orElseThrow();
     }
 
     private void verifyEditorCodeCompletion() throws Exception {
