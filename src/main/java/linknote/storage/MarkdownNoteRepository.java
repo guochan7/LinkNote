@@ -54,19 +54,37 @@ public final class MarkdownNoteRepository {
     public static final Comparator<Note> NOTE_ORDER =
             Comparator.comparing(Note::title).thenComparing(note -> note.path().toString());
     private final Path root;
+    private final boolean entireVault;
 
     public MarkdownNoteRepository(Path directory) throws IOException {
+        this(directory, true);
+    }
+
+    public static MarkdownNoteRepository singleFolder(Path directory) throws IOException {
+        return new MarkdownNoteRepository(directory, false);
+    }
+
+    private MarkdownNoteRepository(Path directory, boolean entireVault) throws IOException {
         root = directory.toRealPath();
         if (!Files.isDirectory(root) || internalPath(root)) {
             throw new IOException("请选择一个笔记目录。");
         }
+        this.entireVault = entireVault;
+    }
+
+    public boolean includesSubfolders() {
+        return entireVault;
+    }
+
+    public ScanResult scanWorkspace() throws IOException {
+        return entireVault ? scan() : scanFolder();
     }
 
     public Path root() {
         return root;
     }
 
-    public record ScanResult(List<Note> notes, List<String> problems) {
+    public record ScanResult(List<Note> notes, List<String> problems, List<Path> folders, Set<UUID> ids) {
     }
 
     public ScanResult scanFolder() throws IOException {
@@ -80,11 +98,15 @@ public final class MarkdownNoteRepository {
     private ScanResult scan(int depth) throws IOException {
         List<Note> notes = new ArrayList<>();
         List<String> problems = new ArrayList<>();
+        List<Path> folders = new ArrayList<>();
         Files.walkFileTree(root, Set.of(), depth, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
-                return directory.equals(root) || !excludedVaultPath(directory)
-                        ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
+                if (!directory.equals(root) && excludedVaultPath(directory)) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                folders.add(directory);
+                return FileVisitResult.CONTINUE;
             }
 
             @Override
@@ -119,7 +141,8 @@ public final class MarkdownNoteRepository {
             }
         }
         validNotes.sort(NOTE_ORDER);
-        return new ScanResult(List.copyOf(validNotes), List.copyOf(problems));
+        return new ScanResult(List.copyOf(validNotes), List.copyOf(problems), folders.stream().sorted().toList(),
+                Set.copyOf(counts.keySet()));
     }
 
     public Note read(Path file) throws IOException {
@@ -128,22 +151,15 @@ public final class MarkdownNoteRepository {
     }
 
     public Note create(String rawTitle) throws IOException {
-        return create(rawTitle, false);
+        return create(root, rawTitle, false);
     }
 
     public Note createPaper(String rawTitle) throws IOException {
-        return create(rawTitle, true);
+        return create(root, rawTitle, true);
     }
 
-    private Note create(String rawTitle, boolean paper) throws IOException {
+    public Note create(Path directory, String rawTitle, boolean paper) throws IOException {
         String title = validTitle(rawTitle);
-        String stem = UNSAFE_FILENAME.matcher(title).replaceAll("_");
-        // Leave room for both a numeric suffix and the extension.
-        stem = stem.substring(0, stem.offsetByCodePoints(0, Math.min(65, stem.codePointCount(0, stem.length()))))
-                .replaceFirst("[. ]+$", "");
-        if (stem.isEmpty() || WINDOWS_DEVICE.matcher(stem).matches()) {
-            stem = "note_" + stem;
-        }
         var fields = newNoteFields(UUID.randomUUID(), title);
         String body = "";
         if (paper) {
@@ -163,14 +179,38 @@ public final class MarkdownNoteRepository {
                     ## 关联笔记
                     """.formatted(title);
         }
-        byte[] bytes = encode(fields, body);
+        return publishNewNote(checkedDirectory(directory), title, encode(fields, body));
+    }
+
+    public Note saveDraftCopy(Note original, String body, PaperData paper) throws IOException {
+        String title = validTitle(original.title().codePointCount(0, original.title().length()) > 116
+                ? original.title().substring(0, original.title().offsetByCodePoints(0, 116)) + "（副本）"
+                : original.title() + "（副本）");
+        var fields = original.yaml() != null
+                ? metadata(original.yaml()) : new LinkedHashMap<String, Object>();
+        fields.putAll(newNoteFields(UUID.randomUUID(), title));
+        if (paper != null) {
+            fields.put("type", "paper");
+            fields.put("paper", PaperYaml.write(fields.get("paper"), original.paper(), paper));
+        }
+        return publishNewNote(checkedDirectory(original.path().getParent()), title, encode(fields, body));
+    }
+
+    private Note publishNewNote(Path directory, String title, byte[] bytes) throws IOException {
+        String stem = UNSAFE_FILENAME.matcher(title).replaceAll("_");
+        // Leave room for both a numeric suffix and the extension.
+        stem = stem.substring(0, stem.offsetByCodePoints(0, Math.min(65, stem.codePointCount(0, stem.length()))))
+                .replaceFirst("[. ]+$", "");
+        if (stem.isEmpty() || WINDOWS_DEVICE.matcher(stem).matches()) {
+            stem = "note_" + stem;
+        }
         // Validate before publishing the file, using the same parser as read().
-        Note created = decode(root.resolve(stem + ".md"), bytes);
-        Path temporaryFile = Files.createTempFile(root, ".linknote-save-", ".tmp");
+        Note created = decode(directory.resolve(stem + ".md"), bytes);
+        Path temporaryFile = Files.createTempFile(directory, ".linknote-save-", ".tmp");
         try {
             Files.write(temporaryFile, bytes);
             for (int suffix = 1; suffix <= 1000; suffix++) {
-                Path path = root.resolve(stem + (suffix == 1 ? "" : "-" + suffix) + ".md");
+                Path path = directory.resolve(stem + (suffix == 1 ? "" : "-" + suffix) + ".md");
                 try {
                     Files.move(temporaryFile, path);
                     return new Note(created.id(), created.title(), path, created.yaml(), created.body(),
@@ -218,6 +258,9 @@ public final class MarkdownNoteRepository {
             throw new IOException("保存时不能更改笔记类型。");
         }
         String title = rawTitle.equals(original.title()) ? rawTitle : validTitle(rawTitle);
+        if (Files.notExists(targetNotePath(original.path()), LinkOption.NOFOLLOW_LINKS)) {
+            throw new ModifiedNoteException(original.path());
+        }
         Path path = checkedNotePath(original.path());
         assertUnchanged(path, original.fingerprint());
         byte[] bytes;
@@ -260,7 +303,7 @@ public final class MarkdownNoteRepository {
         if (oldName.equalsIgnoreCase(newName)) {
             throw new IOException("暂不支持只改变文件名大小写。请使用不同的文件名。");
         }
-        Path destination = root.resolve(newName);
+        Path destination = targetNotePath(original.path().resolveSibling(newName));
         requireVacant(destination);
         return destination;
     }
@@ -343,6 +386,57 @@ public final class MarkdownNoteRepository {
         return real;
     }
 
+    Path targetNotePath(Path file) throws IOException {
+        Path path = file.toAbsolutePath().normalize();
+        if (!path.startsWith(root) || path.equals(root) || !isNotePath(path)) {
+            throw new IOException("目标不是笔记库内的 Markdown 文件。");
+        }
+        return checkedDirectory(path.getParent()).resolve(path.getFileName());
+    }
+
+    private Path checkedDirectory(Path directory) throws IOException {
+        Path path = directory.toAbsolutePath().normalize();
+        if (!path.startsWith(root) || excludedVaultPath(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                || !path.equals(path.toRealPath())) {
+            throw new IOException("请选择笔记库内的有效文件夹。");
+        }
+        return path;
+    }
+
+    public Path createFolder(Path parent, String name) throws IOException {
+        String leaf = validTitle(name);
+        if (leaf.equalsIgnoreCase(".linknote") || leaf.endsWith(".") || UNSAFE_FILENAME.matcher(leaf).find()
+                || WINDOWS_DEVICE.matcher(leaf).matches()) {
+            throw new IOException("请输入可用的文件夹名称。");
+        }
+        Path folder = checkedDirectory(parent).resolve(leaf);
+        if (excludedVaultPath(folder)) {
+            throw new IOException("该名称由 LinkNote 保留，请换一个文件夹名称。");
+        }
+        return Files.createDirectory(folder);
+    }
+
+    Path internalDirectory(String name, boolean create) throws IOException {
+        Path internal = root.resolve(".linknote");
+        Path child = internal.resolve(name);
+        for (Path directory : List.of(internal, child)) {
+            if (create && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Files.createDirectory(directory);
+                } catch (FileAlreadyExistsException occupied) {
+                    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                        throw occupied;
+                    }
+                }
+            }
+            if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
+                    && (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) || !directory.equals(directory.toRealPath()))) {
+                throw new IOException("LinkNote 恢复目录不可用：" + directory);
+            }
+        }
+        return child;
+    }
+
     private boolean internalPath(Path file) {
         for (Path part : file) {
             if (part.toString().equalsIgnoreCase(".linknote")) {
@@ -418,7 +512,7 @@ public final class MarkdownNoteRepository {
         }
     }
 
-    static final class ModifiedNoteException extends IOException {
+    public static final class ModifiedNoteException extends IOException {
         ModifiedNoteException(Path path) {
             super("磁盘文件已被其他程序修改：" + path.getFileName() + "。请重新打开文件后重试。");
         }

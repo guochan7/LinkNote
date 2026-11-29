@@ -75,6 +75,7 @@ test_vault/
 | 发带图片的笔记给组员 | 导入两张来自不同目录的同名图，验预览，保存并导出。组员在另一台电脑解压到含中文或空格的目录后离线打开。 | 两张图内容正确，包内 Markdown 使用可解析的相对路径。另试缺图情形，检查提示和原有分享包。 | N12、V09、T39–T41 |
 | 在代码笔记里使用本地补全 | 在五种语言的围栏中采纳基础词和函数，另在无标记围栏试块内名称、配对和缩进。继续编辑，保存并重开，再检查普通段落、行内代码、取消候选和切换笔记。 | 采纳只替换当前前缀，已有后文保留，配对和缩进限于代码块。重开能看到已保存的结果，取消或切换后旧候选关闭。 | N13、V10、T42、T43 |
 | 审核 AI 建议并写入笔记 | 一次用 Paper 摘要完成提取、逐项审核、保存和重开。另一次对一条公式请求补全，预览、确认插入并手动保存。用 Mock 延迟模拟切换笔记后仍收到建议。 | Paper 保留既有个人正文和未核验来源，LaTeX 保存后重开仍可渲染。过期建议无法写入当前笔记。分别记录真实调用和 Mock 的验证结果。 | A03、A09、V05、V11、T20–T24、T44、T45 |
+| 管理带子目录的课程笔记库 | 从空库和已有笔记库进入，建子文件夹和 Paper，跨目录跳转和改名。删除目标，从恢复区还原。另用外部改动和索引异常复测保存。 | 文件树、正文、UUID、搜索、双链和反链与磁盘一致。冲突可另存或重载。索引失败时正文仍可回读，刷新后图谱可用。 | N01、N02、N06、Q01、T12–T16 |
 
 验收时用测试库副本。涉及关闭应用后重开时，记录是重新创建窗口还是重新启动进程。跨机、离线、真实 API 等条件按实际观察登记。
 
@@ -101,7 +102,9 @@ test_vault/
 | 2026-11-28 | V11，起始提交 `0b5b17a`，本机 Windows Java 21、JavaFX、Mock、本机模拟 HTTP 及已配置的真实 API | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' '-Dlinknote.liveFormula=true' package`。从「AI → 补全当前公式」提交合成的行内分式和独立勾股公式，分别补齐 `^2` 和 `z^2`。核对源文和渲染、确认插入、手动保存并重开。Mock 覆盖编辑后撤回、光标移走再移回、切换笔记、晚到、取消、无效 LaTeX 和超时。模拟 HTTP 核对系统提示和发送材料各自所在的消息。 | 48 项通过，0 失败、0 错误、0 跳过。T44、T45 本机通过，JAR 包含公式任务及哈希一致的帮助。团队主线和正式 Windows 包待复验。 |
 | 2026-11-28 | DEC-006，起始提交 `44a2697`，本机 JavaFX 与 Mock | 定向测试等待旧面板异步按钮时提前失败。修正等待条件后，就地测试在键入候选前缀后等待剩余候选超时。 | 核对输入焦点和光标位置，复测前缀匹配通过。沿用已验证的渲染显示剩余片段，在下轮全量回归验证。 |
 | 2026-11-28 | DEC-006，起始提交 `44a2697`，本机 Windows Java 21、JavaFX、Mock、本机模拟 HTTP 与真实 API | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' '-Dlinknote.liveInlineFormula=true' package`。Mock 核对快捷键、默认关闭自动、发送范围、停顿合并、缓存、候选缩短、Esc 与光标移动、Tab 后手动保存。真实调用发送一条合成勾股材料，按附近文字补出 `c^2`，从界面采纳并回读 Markdown。 | 49 项通过，0 失败、0 错误、0 跳过。T50 本机通过，旧面板与本地代码补全一并复测。团队主线和正式 Windows 包待复验。 |
+| 2026-11-29 | DEC-007，起始提交 `3a2ebb8`，本机 Windows Java 21、JavaFX、Mock 与模拟 HTTP | 首轮发现直接打开文件时的扫描范围扩大，图谱多载入了子目录。保留单层打开方式，将递归扫描放在「打开笔记库」入口。 | 原有单层流程与新增整库流程在全量复测中通过。本机模拟 HTTP 在具备回环访问的测试环境执行。 |
+| 2026-11-29 | DEC-007，`codex/vault-management-recovery`，本机 Windows Java 21 | `mvn -o '-Dlinknote.desktopSmoke=true' '-Dlinknote.apiLoopback=true' test`。检查空库、跨目录重命名、删除和恢复、UUID 与路径冲突、保存冲突两种处理、磁盘已写而索引失败，以及临时 Java 子进程中断后从界面恢复。 | 51 项通过，0 失败、0 错误、0 跳过。T12、T13、T15、T16 本机通过。AI 联动使用 Mock 和模拟 HTTP，团队版本与正式 Windows 包待验。 |
 
-20 项回归包括 `DesktopSmokeTest` 1 项、`LinkIndexTest` 1 项、`MarkdownPreviewTest` 3 项、`NoteSearchTest` 3 项、`NoteStorageTest` 5 项和 `NoteRenameServiceTest` 7 项。重命名恢复用例通过写入未完成的操作记录模拟中断，进程中断后从应用入口恢复仍需单独验收。[JavaFX 测试](../src/test/java/linknote/DesktopSmokeTest.java) · [恢复测试](../src/test/java/linknote/storage/NoteRenameServiceTest.java)
+早期的 20 项回归包括 `DesktopSmokeTest` 1 项、`LinkIndexTest` 1 项、`MarkdownPreviewTest` 3 项、`NoteSearchTest` 3 项、`NoteStorageTest` 5 项和 `NoteRenameServiceTest` 7 项。DEC-007 增加了进程退出后从应用入口恢复的联动测试。[JavaFX 测试](../src/test/java/linknote/DesktopSmokeTest.java) · [恢复测试](../src/test/java/linknote/storage/NoteRenameServiceTest.java)
 
 后续记录可直接追加一行，写上提交、平台、用例编号、样例或命令、实际结果和证据位置。失败的记录保留，修复后的复测另记一行。

@@ -22,12 +22,16 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import linknote.ai.MockAIClient;
+import linknote.links.LinkIndex;
 import linknote.model.PaperField;
 import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
+import linknote.storage.RenameInterruption;
 import linknote.ui.AIPanel;
 import linknote.ui.HelpWindow;
+import linknote.ui.MarkdownPreview;
+import linknote.ui.VaultTree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +51,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipFile;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -238,6 +243,8 @@ class DesktopSmokeTest {
             verifyPaperAndPortableImage();
             verifyImageSharing();
             verifyEditorCodeCompletion();
+            verifyVaultManagementAndSaveRecovery();
+            verifyRecoveryAfterProcessExit();
             verifyCustomCompletion();
             verifyAIFlows();
             verifyFormulaCompletion();
@@ -251,6 +258,175 @@ class DesktopSmokeTest {
         } finally {
             Platform.exit();
         }
+    }
+
+    private void verifyVaultManagementAndSaveRecovery() throws Exception {
+        Path emptyRoot = Files.createDirectory(vault.resolve("空笔记库"));
+        Path root = Files.createDirectory(vault.resolve("整库联动"));
+        var repository = new MarkdownNoteRepository(root);
+        var source = repository.create("来源");
+        repository.save(source, source.title(), "[[目标]]");
+        Path attachments = Files.createDirectory(root.resolve("assets"));
+        Files.writeString(attachments.resolve("隐藏附件.md"), "不应进入目录树");
+        var indexFailures = new AtomicInteger();
+        var markdown = new MarkdownPreview();
+        var app = new LinkNoteApp(MockAIClient::new, true, root.resolve(".linknote/words.json"), (catalog, notes) -> {
+            if (indexFailures.getAndUpdate(count -> Math.max(0, count - 1)) > 0) {
+                throw new IllegalStateException("测试索引暂时无法构建");
+            }
+            return new LinkIndex(catalog, notes, markdown::wikiReferences);
+        });
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openVault(emptyRoot);
+            var emptyTree = (VaultTree) window.getScene().lookup("#vault-tree");
+            assertEquals(emptyRoot, emptyTree.getRoot().getValue().path());
+            assertTrue(emptyTree.getRoot().getChildren().isEmpty());
+            assertTrue(button(window, "#save-button").isDisabled());
+            app.openVault(root);
+            var tree = (VaultTree) window.getScene().lookup("#vault-tree");
+            assertEquals(List.of("来源"), tree.getRoot().getChildren().stream().map(item -> item.getValue().toString()).toList());
+            var folder = answerDialog("确定", dialog -> ((TextField) dialog.lookup(".text-field")).setText("资料"));
+            vaultAction(window, "新建文件夹");
+            folder.join();
+            assertEquals(root.resolve("资料"), tree.getSelectionModel().getSelectedItem().getValue().path());
+            var name = answerDialog("确定", dialog -> ((TextField) dialog.lookup(".text-field")).setText("目标"));
+            button(window, "#new-paper-button").fire();
+            name.join();
+            assertEquals("目标", title(window).getText());
+            return window;
+        });
+        Path target = root.resolve("资料/目标.md");
+        var original = repository.read(target);
+        assertTrue(original.isPaper());
+        onFx(() -> {
+            fireBacklink(stage, "来源");
+            assertEquals("来源", title(stage).getText());
+            return null;
+        });
+        await(() -> onFx(() -> previewLink(stage, "目标") != null));
+        onFx(() -> {
+            clickPreview(stage, "目标");
+            return null;
+        });
+        await(() -> onFx(() -> title(stage).getText().equals("目标")));
+        onFx(() -> {
+            var rename = answerDialog("查看影响", dialog -> {
+                ((TextField) dialog.lookup("#rename-title")).setText("项目资料");
+                ((TextField) dialog.lookup("#rename-filename")).setText("project");
+            });
+            var confirm = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
+            button(stage, "#rename-button").fire();
+            rename.join();
+            confirm.join();
+            return null;
+        });
+        Path renamed = target.resolveSibling("project.md");
+        assertEquals(original.id(), repository.read(renamed).id());
+        assertEquals("[[./资料/project]]", repository.read(source.path()).body());
+        onFx(() -> {
+            var remove = answerDialog("移入恢复区", dialog -> assertTrue(dialog.getContentText().contains("来源.md")));
+            vaultAction(stage, "删除当前笔记");
+            remove.join();
+            button(stage, "#graph-button").fire();
+            assertEquals("1 篇笔记 · 0 条关联", ((Label) stage.getScene().lookup("#graph-summary")).getText());
+            button(stage, "#graph-button").fire();
+            return null;
+        });
+        assertFalse(Files.exists(renamed));
+        assertFalse(repository.scan().ids().contains(original.id()));
+        onFx(() -> {
+            var restore = answerDialog("确定", dialog -> assertEquals("选择要恢复到原位置的笔记", dialog.getHeaderText()));
+            vaultAction(stage, "恢复已删除笔记");
+            restore.join();
+            assertEquals("项目资料", title(stage).getText());
+            fireBacklink(stage, "来源");
+            editor(stage).setText("编辑器的草稿");
+            return null;
+        });
+        assertEquals(original.id(), repository.read(renamed).id());
+        var unchanged = repository.read(source.path());
+        repository.save(unchanged, unchanged.title(), "磁盘上的新内容");
+        onFx(() -> {
+            var copy = answerDialog("另存草稿副本", dialog -> assertEquals("保存失败", dialog.getHeaderText()));
+            button(stage, "#save-button").fire();
+            copy.join();
+            assertEquals("编辑器的草稿", editor(stage).getText());
+            assertTrue(title(stage).getText().endsWith("（副本）"));
+            return null;
+        });
+        assertEquals("磁盘上的新内容", repository.read(source.path()).body());
+        var copy = repository.scan().notes().stream().filter(note -> note.title().endsWith("（副本）")).findFirst().orElseThrow();
+        assertNotEquals(source.id(), copy.id());
+        assertEquals("编辑器的草稿", copy.body());
+
+        repository.save(copy, copy.title(), "副本磁盘版");
+        onFx(() -> {
+            editor(stage).setText("试图覆盖副本");
+            var reload = answerDialog("重新加载磁盘版", dialog -> assertEquals("保存失败", dialog.getHeaderText()));
+            button(stage, "#save-button").fire();
+            reload.join();
+            assertEquals("副本磁盘版", editor(stage).getText());
+            editor(stage).setText("写入已完成，但索引尚未刷新");
+            indexFailures.set(2);
+            button(stage, "#save-button").fire();
+            var status = (Label) stage.getScene().lookup("#save-status");
+            assertTrue(status.getText().startsWith("已保存"));
+            assertTrue(status.getText().contains("索引待重建"));
+            assertTrue(button(stage, "#graph-button").isDisabled());
+            assertTrue(button(stage, "#rename-button").isDisabled());
+            return null;
+        });
+        assertEquals("写入已完成，但索引尚未刷新", repository.read(copy.path()).body());
+        await(() -> indexFailures.get() == 0);
+        onFx(() -> {
+            vaultAction(stage, "刷新笔记库");
+            assertFalse(button(stage, "#graph-button").isDisabled());
+            search(stage).setText("索引尚未刷新");
+            assertEquals(List.of(copy.title()), resultTitles(searchResults(stage)));
+            stage.close();
+            return null;
+        });
+    }
+
+    private void verifyRecoveryAfterProcessExit() throws Exception {
+        Path root = Files.createDirectory(vault.resolve("进程中断恢复"));
+        Path source = Files.createDirectory(root.resolve("refs")).resolve("source.md");
+        Path paper = Files.createDirectory(root.resolve("papers")).resolve("paper.md");
+        Files.writeString(source, "[[./papers/paper]]");
+        Files.writeString(paper, "目标正文");
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                RenameInterruption.class.getName(), root.toString()).redirectErrorStream(true).start();
+        try {
+            assertTrue(child.waitFor(15, TimeUnit.SECONDS), "子进程未在首次写入后退出");
+            assertEquals(0, child.exitValue(), new String(child.getInputStream().readAllBytes()));
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+            }
+        }
+        assertEquals("[[./papers/next]]", Files.readString(source));
+        onFx(() -> {
+            var app = testApp();
+            var stage = launch(app);
+            var recover = answerDialog("尝试恢复", dialog -> assertEquals("发现未完成的重命名", dialog.getHeaderText()));
+            app.openVault(root);
+            recover.join();
+            assertEquals("paper", title(stage).getText());
+            fireBacklink(stage, "source");
+            assertEquals("[[./papers/paper]]", editor(stage).getText());
+            stage.close();
+            return null;
+        });
+        assertEquals("[[./papers/paper]]", Files.readString(source));
+        assertEquals("目标正文", Files.readString(paper));
+        assertFalse(Files.exists(paper.resolveSibling("next.md")));
+    }
+
+    private static void vaultAction(Stage stage, String caption) {
+        ((MenuButton) stage.getScene().lookup("#vault-menu")).getItems().stream()
+                .filter(item -> item.getText().equals(caption)).findFirst().orElseThrow().fire();
     }
 
     private void verifyEditorCodeCompletion() throws Exception {

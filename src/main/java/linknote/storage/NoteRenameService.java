@@ -51,7 +51,7 @@ public final class NoteRenameService {
 
     public Plan prepare(Note requested, String rawTitle, String rawStem) throws IOException {
         requireRecovered();
-        var snapshot = repository.scanFolder().notes();
+        var snapshot = repository.scanWorkspace().notes();
         Note target = snapshot.stream().filter(note -> note.path().equals(requested.path()) && note.id().equals(requested.id()))
                 .findFirst().orElseThrow(() -> new IOException("笔记已移动或身份改变，请重新打开文件。"));
         if (!target.fingerprint().equals(requested.fingerprint())) {
@@ -63,7 +63,7 @@ public final class NoteRenameService {
             throw new IOException("请修改笔记标题或文件名。");
         }
         if (!title.equals(target.title()) && snapshot.stream().anyMatch(note -> note.title().equals(title))) {
-            throw new IOException("当前目录已有这个笔记标题，请选择其他标题。");
+            throw new IOException("当前笔记库已有这个笔记标题，请选择其他标题。");
         }
 
         var catalog = new NoteCatalog(repository.root(), snapshot);
@@ -72,8 +72,8 @@ public final class NoteRenameService {
         for (LinkIndex.Reference reference : index.referencesTo(target)) {
             bySource.computeIfAbsent(reference.source(), ignored -> new ArrayList<>()).add(reference.link());
         }
-        String filename = destination.getFileName().toString();
-        String replacementTarget = "./" + filename.substring(0, filename.length() - 3);
+        String relative = repository.root().relativize(destination).toString().replace('\\', '/');
+        String replacementTarget = "./" + relative.substring(0, relative.length() - 3);
         String replacement = "[[" + replacementTarget + "]]";
         if (!bySource.isEmpty() && parseLinks.apply(replacement).stream().noneMatch(link -> link.target().equals(replacementTarget))) {
             throw new IOException("当前文件名包含双链不支持的符号。请同时输入可用的新文件名。");
@@ -119,7 +119,7 @@ public final class NoteRenameService {
                 MarkdownNoteRepository.requireVacant(change.destination());
             }
         }
-        if (!repository.scanFolder().notes().equals(plan.snapshot)) {
+        if (!repository.scanWorkspace().notes().equals(plan.snapshot)) {
             throw new IOException("当前目录在确认期间发生变化，请重新生成影响清单。");
         }
         var journal = RenameJournal.begin(repository, plan.changes);

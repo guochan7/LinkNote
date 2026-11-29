@@ -47,8 +47,8 @@ final class RenameJournal {
         for (int i = 0; i < journal.steps.size(); i++) {
             Step step = journal.steps.get(i);
             Files.write(journal.backup(i), repository.snapshotBytes(step.source(), step.before()));
-            fields.setProperty(i + ".source", step.source().getFileName().toString());
-            fields.setProperty(i + ".destination", step.destination().getFileName().toString());
+            fields.setProperty(i + ".source", relative(repository, step.source()));
+            fields.setProperty(i + ".destination", relative(repository, step.destination()));
             fields.setProperty(i + ".before", step.before());
             fields.setProperty(i + ".after", step.after());
         }
@@ -213,26 +213,23 @@ final class RenameJournal {
     }
 
     private static Path operations(MarkdownNoteRepository repository, boolean create) throws IOException {
-        Path internal = repository.root().resolve(".linknote");
-        Path operations = internal.resolve("rename_operations");
-        for (Path directory : List.of(internal, operations)) {
-            if (create && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectory(directory);
-            }
-            if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
-                    && !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("重命名记录目录不可用：" + directory);
-            }
-        }
-        return operations;
+        return repository.internalDirectory("rename_operations", create);
     }
 
-    private static Path notePath(MarkdownNoteRepository repository, String name) {
-        if (name == null || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0
-                || !name.toLowerCase(Locale.ROOT).endsWith(".md") || name.startsWith(".linknote-save-")) {
+    private static String relative(MarkdownNoteRepository repository, Path path) {
+        return repository.root().relativize(path).toString().replace('\\', '/');
+    }
+
+    private static Path notePath(MarkdownNoteRepository repository, String name) throws IOException {
+        if (name == null || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0
+                || !name.toLowerCase(Locale.ROOT).endsWith(".md")) {
             throw new IllegalArgumentException("invalid note path in journal");
         }
-        return repository.root().resolve(name);
+        var relative = Path.of(name);
+        if (relative.isAbsolute() || relative.getRoot() != null || !relative.equals(relative.normalize())) {
+            throw new IllegalArgumentException("invalid note path in journal");
+        }
+        return repository.targetNotePath(repository.root().resolve(relative));
     }
 
     private static String hash(String value) {
