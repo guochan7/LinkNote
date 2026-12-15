@@ -55,17 +55,12 @@ public final class AIProfile {
     private final WindowsCredentials vault;
     private Config config = Config.from(Map.of());
     private String source = "未配置";
-    private boolean debug;
     private Runnable changed = () -> {};
 
-    public AIProfile(boolean mock) {
-        this(mock, new WindowsCredentials("LinkNote/AI/v1"));
-    }
+    public AIProfile() { this(new WindowsCredentials("LinkNote/AI/v1")); }
 
-    AIProfile(boolean mock, WindowsCredentials vault) {
+    AIProfile(WindowsCredentials vault) {
         this.vault = vault;
-        debug = mock;
-        if (mock) return;
         var env = Config.from(System.getenv());
         if (!env.key().isEmpty() && !env.model().isEmpty() && !env.endpoint().isEmpty()) {
             config = env;
@@ -86,7 +81,6 @@ public final class AIProfile {
     }
 
     Config config() { return config; }
-    boolean debug() { return debug; }
     String source() { return source; }
     void listen(Runnable listener) { changed = listener; }
     public void edit(javafx.stage.Window owner) { new AISettings(this).show(owner); }
@@ -101,15 +95,14 @@ public final class AIProfile {
         });
     }
 
-    void activate(Config next, boolean mock) {
+    void activate(Config next) {
         if (next != null) {
             config = next;
             source = "Windows 凭据";
-        } else if (!mock) {
+        } else {
             config = Config.from(System.getenv());
             source = config.key().isBlank() ? "未配置" : "环境变量";
         }
-        debug = mock;
         changed.run();
     }
 }

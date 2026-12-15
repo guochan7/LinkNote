@@ -4,7 +4,6 @@ import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
-import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
@@ -23,8 +22,6 @@ import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import linknote.ai.MockAIClient;
 import linknote.links.LinkIndex;
-import linknote.model.PaperField;
-import linknote.model.PaperSource;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.RenameInterruption;
@@ -79,8 +76,8 @@ class DesktopSmokeTest {
             onFx(() -> {
                 assertNotNull(stage.getScene().lookup("#welcome"));
                 assertTrue(button(stage, "#save-button").isDisabled());
-                assertTrue(button(stage, "#graph-button").isDisabled());
-                button(stage, "#example-button").fire();
+                assertTrue(command(stage, "#graph-button").isDisable());
+                command(stage, "#example-button").fire();
                 assertEquals("矩阵分块", title(stage).getText());
                 search(stage).setText("缓存");
                 return null;
@@ -100,10 +97,10 @@ class DesktopSmokeTest {
                     dialog.lookup(".text-field").requestFocus();
                     ((TextField) dialog.lookup(".text-field")).setText("演示笔记");
                 });
-                button(stage, "#new-button").fire();
+                command(stage, "#new-button").fire();
                 dialogAnswer.join();
                 assertEquals("演示笔记", title(stage).getText());
-                assertTrue(((TitledPane) stage.getScene().lookup("#backlinks")).isExpanded());
+                assertFalse(((TitledPane) stage.getScene().lookup("#backlinks")).isExpanded());
                 editor(stage).setText("""
                         # 演示笔记
 
@@ -175,12 +172,12 @@ class DesktopSmokeTest {
                     assertTrue(affected.getItems().containsAll(java.util.List.of(
                             "cache_locality.md", "matrix_blocking.md", "演示笔记.md")));
                 });
-                button(stage, "#rename-button").fire();
+                command(stage, "#rename-button").fire();
                 form.join();
                 confirmation.join();
                 assertEquals("局部性", title(stage).getText());
                 assertEquals(List.of("局部性"), resultTitles(searchResults(stage)));
-                button(stage, "#graph-button").fire();
+                command(stage, "#graph-button").fire();
                 stage.getScene().getRoot().applyCss();
                 assertEquals("3 篇笔记 · 2 条关联", ((Label) stage.getScene().lookup("#graph-summary")).getText());
                 graphNode(stage, "局部性").fire();
@@ -246,7 +243,7 @@ class DesktopSmokeTest {
             verifyVaultManagementAndSaveRecovery();
             verifyMarkdownImport();
             verifyRecoveryAfterProcessExit();
-            verifyCustomCompletion();
+
             verifyAIFlows();
             verifyWriting();
             verifyFormulaCompletion();
@@ -273,7 +270,7 @@ class DesktopSmokeTest {
         Files.writeString(attachments.resolve("隐藏附件.md"), "不应进入目录树");
         var indexFailures = new AtomicInteger();
         var markdown = new MarkdownPreview();
-        var app = new LinkNoteApp(MockAIClient::new, true, root.resolve(".linknote/words.json"), (catalog, notes) -> {
+        var app = new LinkNoteApp(null, (catalog, notes) -> {
             if (indexFailures.getAndUpdate(count -> Math.max(0, count - 1)) > 0) {
                 throw new IllegalStateException("测试索引暂时无法构建");
             }
@@ -294,7 +291,7 @@ class DesktopSmokeTest {
             folder.join();
             assertEquals(root.resolve("资料"), tree.getSelectionModel().getSelectedItem().getValue().path());
             var name = answerDialog("确定", dialog -> ((TextField) dialog.lookup(".text-field")).setText("目标"));
-            button(window, "#new-paper-button").fire();
+            command(window, "#new-paper-button").fire();
             name.join();
             assertEquals("目标", title(window).getText());
             return window;
@@ -319,7 +316,7 @@ class DesktopSmokeTest {
                 ((TextField) dialog.lookup("#rename-filename")).setText("project");
             });
             var confirm = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
-            button(stage, "#rename-button").fire();
+            command(stage, "#rename-button").fire();
             rename.join();
             confirm.join();
             return null;
@@ -331,9 +328,9 @@ class DesktopSmokeTest {
             var remove = answerDialog("移入恢复区", dialog -> assertTrue(dialog.getContentText().contains("来源.md")));
             vaultAction(stage, "删除当前笔记");
             remove.join();
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             assertEquals("1 篇笔记 · 0 条关联", ((Label) stage.getScene().lookup("#graph-summary")).getText());
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             return null;
         });
         assertFalse(Files.exists(renamed));
@@ -376,15 +373,15 @@ class DesktopSmokeTest {
             var status = (Label) stage.getScene().lookup("#save-status");
             assertTrue(status.getText().startsWith("已保存"));
             assertTrue(status.getText().contains("索引待重建"));
-            assertTrue(button(stage, "#graph-button").isDisabled());
-            assertTrue(button(stage, "#rename-button").isDisabled());
+            assertTrue(command(stage, "#graph-button").isDisable());
+            assertTrue(command(stage, "#rename-button").isDisable());
             return null;
         });
         assertEquals("写入已完成，但索引尚未刷新", repository.read(copy.path()).body());
         await(() -> indexFailures.get() == 0);
         onFx(() -> {
             vaultAction(stage, "刷新笔记库");
-            assertFalse(button(stage, "#graph-button").isDisabled());
+            assertFalse(command(stage, "#graph-button").isDisable());
             search(stage).setText("索引尚未刷新");
             assertEquals(List.of(copy.title()), resultTitles(searchResults(stage)));
             stage.close();
@@ -427,9 +424,9 @@ class DesktopSmokeTest {
             assertEquals(body, editor(stage).getText());
             search(stage).setText("外部导入测试");
             assertEquals(List.of("算法"), resultTitles(searchResults(stage)));
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             assertGraphSummary(stage, 1);
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             search(stage).clear();
             return null;
         });
@@ -450,7 +447,7 @@ class DesktopSmokeTest {
                 ((TextField) dialog.lookup("#rename-filename")).setText("sort");
             });
             var confirm = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
-            button(stage, "#rename-button").fire();
+            command(stage, "#rename-button").fire();
             rename.join();
             confirm.join();
             stage.close();
@@ -504,6 +501,11 @@ class DesktopSmokeTest {
         assertEquals("[[./papers/paper]]", Files.readString(source));
         assertEquals("目标正文", Files.readString(paper));
         assertFalse(Files.exists(paper.resolveSibling("next.md")));
+    }
+
+    private static javafx.scene.control.MenuItem command(Stage stage, String id) {
+        return stage.getScene().getRoot().lookupAll(".menu-button").stream().map(MenuButton.class::cast)
+                .flatMap(m -> m.getItems().stream()).filter(item -> id.equals("#"+item.getId())).findFirst().orElseThrow();
     }
 
     private static void vaultAction(Stage stage, String caption) {
@@ -675,71 +677,6 @@ class DesktopSmokeTest {
         area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", code, false, false, false, false));
     }
 
-    private void verifyCustomCompletion() throws Exception {
-        Path directory = Files.createDirectory(vault.resolve("自定义词表"));
-        Path config = directory.resolve("completion_words.json");
-        var repository = new MarkdownNoteRepository(directory);
-        var note = repository.create("词表练习");
-        var app = new LinkNoteApp(MockAIClient::new, false, config);
-        Stage stage = onFx(() -> {
-            var window = launch(app);
-            var dialog = openCompletionSettings(window);
-            var languages = (ComboBox<?>) dialog.lookup("#completion-languages");
-            languages.getSelectionModel().select(3);
-            var words = (ListView<?>) dialog.lookup("#completion-words");
-            assertTrue(words.getItems().contains("print"));
-            var input = (TextField) dialog.lookup("#completion-word");
-            input.setText("np.linspace");
-            ((Button) dialog.lookup("#completion-add")).fire();
-            assertTrue(words.getItems().contains("np.linspace"));
-            words.getSelectionModel().select(words.getItems().indexOf("np.linspace"));
-            input.setText("np.logspace");
-            ((Button) dialog.lookup("#completion-edit")).fire();
-            assertTrue(words.getItems().contains("np.logspace"));
-            assertFalse(words.getItems().contains("np.linspace"));
-            words.getSelectionModel().select(words.getItems().indexOf("print"));
-            ((Button) dialog.lookup("#completion-delete")).fire();
-            assertFalse(words.getItems().contains("print"));
-            ((Button) dialog.lookupButton(ButtonType.CLOSE)).fire();
-            app.openFile(note.path());
-            window.getScene().getRoot().applyCss();
-            window.getScene().getRoot().layout();
-            editor(window).requestFocus();
-            return window;
-        });
-        TextArea area = onFx(() -> editor(stage));
-        await(() -> onFx(area::isFocused));
-        completeInEditor(area, "py", "", "np.lo", "(0, 2)", "np.logspace", false);
-        onFx(() -> {
-            button(stage, "#save-button").fire();
-            stage.close();
-            return null;
-        });
-        assertTrue(repository.read(note.path()).body().contains("np.logspace(0, 2)"));
-        var restarted = new LinkNoteApp(MockAIClient::new, false, config);
-        onFx(() -> {
-            var window = launch(restarted);
-            var dialog = openCompletionSettings(window);
-            ((ComboBox<?>) dialog.lookup("#completion-languages")).getSelectionModel().select(3);
-            var words = (ListView<?>) dialog.lookup("#completion-words");
-            assertTrue(words.getItems().contains("np.logspace"));
-            assertFalse(words.getItems().contains("print"));
-            ((Button) dialog.lookupButton(ButtonType.CLOSE)).fire();
-            window.close();
-            return null;
-        });
-    }
-
-    private static DialogPane openCompletionSettings(Stage stage) {
-        var menu = (MenuButton) stage.getScene().lookup("#settings-menu");
-        menu.getItems().getFirst().fire();
-        return Window.getWindows().stream().filter(Window::isShowing).map(Window::getScene)
-                .filter(java.util.Objects::nonNull).map(scene -> scene.getRoot())
-                .filter(DialogPane.class::isInstance).map(DialogPane.class::cast)
-                .filter(pane -> pane.lookup("#completion-languages") != null)
-                .findFirst().orElseThrow();
-    }
-
     private void verifyImageSharing() throws Exception {
         Path directory = Files.createDirectory(vault.resolve("图片分享原库"));
         Path before = Files.createDirectory(vault.resolve("发送者 A")).resolve("plot.png");
@@ -759,7 +696,7 @@ class DesktopSmokeTest {
             assertFalse(images.isDisabled());
             assertEquals("插入图片", images.getItems().getFirst().getText());
             assertEquals("导出单篇分享包", images.getItems().get(1).getText());
-            images.getItems().get(2).fire();
+            command(stage, "#image-help").fire();
             var help = visibleHelp();
             assertEquals(HelpWindow.Topic.IMAGES, activeHelpTopic(help));
             help.close();
@@ -888,7 +825,7 @@ class DesktopSmokeTest {
     }
 
     private LinkNoteApp controlledAI(LinkedBlockingQueue<AIRequest> requests, Path wordFile) {
-        return new LinkNoteApp(ignored -> (prompt, limit) -> {
+        return new LinkNoteApp(() -> (prompt, limit) -> {
             var delayed = new CompletableFuture<String>() {
                 @Override
                 public boolean cancel(boolean interrupt) {
@@ -897,7 +834,7 @@ class DesktopSmokeTest {
             };
             requests.add(new AIRequest(prompt, delayed));
             return delayed;
-        }, true, wordFile);
+        }, null);
     }
 
     private void verifyAIFlows() throws Exception {
@@ -908,9 +845,8 @@ class DesktopSmokeTest {
         String noteBody = selectedMarkdown + "未发送的正文。参见 [[采样论文]]";
         repository.save(note, note.title(), noteBody);
         var paper = repository.createPaper("采样论文");
-        var manual = PaperField.merge(paper.paper(), Map.of(PaperField.AUTHORS, List.of("人工作者")), null);
         String paperBody = "个人阅读笔记，引用 [[阅读清单]]。";
-        repository.save(paper, paper.title(), paperBody, manual);
+        repository.save(paper, paper.title(), paperBody);
         var requests = new LinkedBlockingQueue<AIRequest>();
         var app = controlledAI(requests);
         Stage stage = onFx(() -> launch(app));
@@ -946,7 +882,7 @@ class DesktopSmokeTest {
                 && renderedText(reading, "#ai-summary", ".katex annotation").equals("b^2")));
         assertEquals(noteBody, repository.read(note.path()).body());
         onFx(() -> {
-            assertTrue(((Label) reading.getScene().lookup("#ai-status")).getText().contains("Mock"));
+
             button(reading, "#ai-send").fire();
             button(reading, "#ai-cancel").fire();
             return null;
@@ -1018,7 +954,6 @@ class DesktopSmokeTest {
             assertTrue(button(switched, "#ai-adopt").isDisabled());
             return null;
         });
-        assertTrue(repository.paperSources(repository.read(paper.path())).isEmpty());
 
         AIPanel attempt = onFx(() -> {
             var panel = openAIPanel(stage, 1);
@@ -1039,7 +974,6 @@ class DesktopSmokeTest {
             return null;
         });
         assertEquals(outside, Files.readString(paper.path()));
-        assertTrue(repository.paperSources(repository.read(paper.path())).isEmpty());
 
         AIPanel accept = onFx(() -> {
             app.openFile(paper.path());
@@ -1060,15 +994,11 @@ class DesktopSmokeTest {
         });
         var saved = repository.read(paper.path());
         assertEquals(paper.id(), saved.id());
-        assertEquals("分层采样", saved.paper().method());
-        assertEquals(List.of("人工作者"), saved.paper().authors());
-        assertTrue(saved.paper().limitations().isEmpty());
+        assertTrue(saved.body().contains("分层采样"));
+        assertTrue(saved.body().contains("我们采用分层采样。"));
         assertTrue(saved.body().contains("外部更改先保留"));
         assertFalse(saved.body().contains(material));
-        assertEquals(List.of(new PaperSource(PaperField.METHOD, "ai_mock", "我们采用分层采样。", false)),
-                repository.paperSources(saved));
-
-        var reopened = new LinkNoteApp(ignored -> null, true, testWordFile());
+        var reopened = new LinkNoteApp();
         Stage restart = onFx(() -> launch(reopened));
         onFx(() -> {
             reopened.openFile(note.path());
@@ -1076,21 +1006,13 @@ class DesktopSmokeTest {
             searchResults(restart).getSelectionModel().selectFirst();
             assertEquals("采样论文", title(restart).getText());
             restart.getScene().getRoot().applyCss();
-            assertEquals("分层采样", textArea(restart, "#paper-method").getText());
+            assertTrue(editor(restart).getText().contains("分层采样"));
             assertEquals("引用此笔记 · 1", ((TitledPane) restart.getScene().lookup("#backlinks")).getText());
-            var verify = answerDialog("标记已核验", dialog -> {
-                var sources = (ListView<?>) dialog.lookup("#paper-sources-list");
-                assertFalse(((PaperSource) sources.getItems().getFirst()).verified());
-                sources.getSelectionModel().selectFirst();
-            });
-            ((MenuButton) restart.getScene().lookup("#ai-menu")).getItems().get(2).fire();
-            verify.join();
-            button(restart, "#graph-button").fire();
+            command(restart, "#graph-button").fire();
             assertGraphSummary(restart, 2);
             restart.close();
             return null;
         });
-        assertTrue(repository.paperSources(repository.read(paper.path())).getFirst().verified());
     }
 
     private static void prepareExtraction(AIPanel panel, String material) {
@@ -1118,7 +1040,7 @@ class DesktopSmokeTest {
 
     private static void verifyWelcomeHelp(Stage main) throws Exception {
         HelpWindow help = onFx(() -> {
-            button(main, "#help-button").fire();
+            command(main, "#help-button").fire();
             var window = visibleHelp();
             assertEquals(HelpWindow.Topic.QUICK_START, activeHelpTopic(window));
             assertNotNull(main.getScene().lookup("#welcome"));
@@ -1199,28 +1121,15 @@ class DesktopSmokeTest {
         var summaryPanel = onFx(() -> {
             editor(stage).positionCaret(0);
             var window = openAIPanel(stage, 0);
-            button(window, "#ai-test-connection").fire();
             return window;
         });
-        var probe = takeRequest(requests);
-        assertEquals("LinkNote connection test. Reply OK.", probe.prompt());
-        probe.answer().complete("OK");
-        await(() -> onFx(() -> aiStatus(summaryPanel).contains("模拟连接成功")));
         onFx(() -> {
-            var settings = (javafx.scene.control.TitledPane) summaryPanel.getScene().lookup(".titled-pane");
-            var scenario = (ComboBox<?>) settings.getContent().lookup("#ai-scenario");
-            scenario.getSelectionModel().select(1);
             button(summaryPanel, "#ai-send").fire();
             return null;
         });
+        takeRequest(requests).answer().completeExceptionally(new HttpTimeoutException("timeout"));
         await(() -> onFx(() -> aiStatus(summaryPanel).contains("超时")));
-        assertTrue(requests.isEmpty());
-        onFx(() -> {
-            var settings = (javafx.scene.control.TitledPane) summaryPanel.getScene().lookup(".titled-pane");
-            ((ComboBox<?>) settings.getContent().lookup("#ai-scenario")).getSelectionModel().select(0);
-            button(summaryPanel, "#ai-send").fire();
-            return null;
-        });
+        onFx(() -> {button(summaryPanel,"#ai-send").fire();return null;});
         takeRequest(requests).answer().complete("精简总结");
         await(() -> onFx(() -> summaryPanel.getScene().lookup("#ai-adopt") != null));
         onFx(() -> {
@@ -1232,7 +1141,7 @@ class DesktopSmokeTest {
             return null;
         });
         String appended = repo.read(note.path()).body();
-        assertEquals(saved + "\n\n## AI 阅读总结（Mock，待核验）\n\n精简总结\n", appended);
+        assertEquals(saved + "\n\n## AI 阅读总结（待核验）\n\n精简总结\n", appended);
         for (String scenario : List.of("markup", "revision", "selection", "disk")) {
             var view = onFx(() -> {
                 editor(stage).selectRange(0, scenario.equals("selection") ? 3 : 0);
@@ -1283,7 +1192,7 @@ class DesktopSmokeTest {
         onFx(() -> {
             editor(stage).positionCaret(0);
             var dismissed = answerDialog("确定", dialog -> assertEquals("请将光标放进公式", dialog.getHeaderText()));
-            ((MenuButton) stage.getScene().lookup("#ai-menu")).getItems().get(3).fire();
+            ((MenuButton) stage.getScene().lookup("#ai-menu")).getItems().get(2).fire();
             dismissed.join();
             return null;
         });
@@ -1296,7 +1205,9 @@ class DesktopSmokeTest {
             var help = visibleHelp();
             assertEquals(HelpWindow.Topic.FORMULA, activeHelpTopic(help));
             help.close();
-            assertTrue(requests.isEmpty());
+            assertEquals(1, requests.size());
+            button(dialog,"#ai-cancel").fire();
+            requests.remove();
             textArea(dialog, "#ai-material").setText("分子为 a 的平方");
             button(dialog, "#ai-send").fire();
             return dialog;
@@ -1364,7 +1275,8 @@ class DesktopSmokeTest {
         var cancelled = requestFormula(stage, caret);
         var pending = takeRequest(requests);
         onFx(() -> {
-            button(cancelled, "#ai-cancel").fire();
+            cancelled.getScene().getRoot().fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ESCAPE, false, false, false, false));
+            assertFalse(cancelled.isShowing());
             return null;
         });
         assertTrue(pending.answer().complete(FORMULA_REPLY));
@@ -1377,7 +1289,7 @@ class DesktopSmokeTest {
         takeRequest(requests).answer().completeExceptionally(new HttpTimeoutException("mock timeout"));
         await(() -> onFx(() -> aiStatus(timedOut).contains("超时")));
         onFx(() -> {
-            assertTrue(aiStatus(timedOut).startsWith("Mock"));
+
             assertEquals(after, editor(stage).getText());
             assertTrue(button(stage, "#save-button").isDisabled());
             stage.close();
@@ -1399,7 +1311,7 @@ class DesktopSmokeTest {
         var dir = Files.createDirectory(vault.resolve("整式替换"));
         var repo = new MarkdownNoteRepository(dir);
         var note = repo.create("截图复现");
-        var app = new LinkNoteApp(MockAIClient::new, true, testWordFile());
+        var app = new LinkNoteApp(() -> new MockAIClient("{\"status\":\"ok\",\"formula\":\"S=\\\\frac{1}{2}ab\"}"), null);
         Stage stage = onFx(() -> {
             var window = launch(app);
             app.openFile(note.path());
@@ -1444,7 +1356,7 @@ class DesktopSmokeTest {
             return window;
         });
         var json = new com.fasterxml.jackson.databind.json.JsonMapper();
-        for (int i=0; i<=10; i++) {
+        for (int i=0; i<=20; i++) {
             String condition = "已知三角形夹角 C，变量 a、b。";
             String raw = "## 面积\n\n" + condition + "\n$u$，$ S_" + i + " = $，$v$。\n\n## 其他\nNO_SEND";
             String latex = "S_" + i + "=\\frac{ab\\sin C}{2}";
@@ -1456,7 +1368,11 @@ class DesktopSmokeTest {
                 var nearby = (CheckBox) dialog.getScene().lookup("#ai-nearby");
                 assertNotNull(nearby);
                 assertFalse(nearby.isSelected());
-                if (useContext) nearby.fire();
+                if (useContext) {
+                    button(dialog,"#ai-cancel").fire();
+                    queue.remove();
+                    nearby.fire();
+                }
                 button(dialog,"#ai-send").fire();
                 button(dialog,"#ai-send").fire();
                 return dialog;
@@ -1468,11 +1384,11 @@ class DesktopSmokeTest {
             assertFalse(request.prompt().contains("NO_SEND"));
             request.answer().complete(json.writeValueAsString(java.util.Map.of("status","ok","formula",latex)));
             await(() -> onFx(() -> button(panel,"#ai-adopt")!=null && !button(panel,"#ai-adopt").isDisabled()));
-            boolean conflict = i==10;
+            boolean conflict = i==20;
             if (conflict) Files.writeString(note.path(), "\nEXTERNAL", java.nio.file.StandardOpenOption.APPEND);
             String expected = raw.replace("$ S_" + i + " = $", "$"+latex+"$");
             onFx(() -> {
-                button(panel,"#ai-adopt").fire();
+                panel.getScene().getRoot().fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.TAB, false, false, false, false));
                 if (conflict) {
                     assertTrue(aiStatus(panel).contains("磁盘"));
                     assertEquals(raw,editor(stage).getText());
@@ -1495,7 +1411,7 @@ class DesktopSmokeTest {
         var note = repo.create("力学");
         var paper = repo.createPaper("虚构样本");
         var profile = Files.createDirectory(folder.resolve("settings")).resolve("completion_words.json");
-        var app = new LinkNoteApp(MockAIClient::new, false, profile);
+        var app = new LinkNoteApp();
         Stage stage = onFx(() -> {
             var window = launch(app);
             app.openFile(note.path());
@@ -1546,12 +1462,10 @@ class DesktopSmokeTest {
             assertTrue(body.contains("[[力学]]") && body.contains("四倍"));
             if (action == 0) assertTrue(body.contains("AI 阅读总结"));
             if (action == 1) {
-                String method = repo.read(paper.path()).paper().method();
+                String method = repo.read(paper.path()).body();
                 assertNotNull(method);
                 assertTrue(method.contains("分层"));
-                assertFalse(repo.read(paper.path()).paper().limitations().isEmpty());
-                assertEquals(2, repo.paperSources(repo.read(paper.path())).size());
-                assertFalse(repo.paperSources(repo.read(paper.path())).getFirst().verified());
+                assertFalse(repo.read(paper.path()).body().isEmpty());
             }
             System.out.println("Live validation passed, menu " + action);
         }
@@ -1606,6 +1520,7 @@ class DesktopSmokeTest {
             placeCaret(editor(stage), marked);
             var dialog = openAIPanel(stage, 3);
             assertTrue(dialog.getScene().lookup("#ai-test-connection") == null);
+            button(dialog, "#ai-cancel").fire();
             textArea(dialog, "#ai-material").setText(context);
             button(dialog, "#ai-send").fire();
             return dialog;
@@ -1633,7 +1548,7 @@ class DesktopSmokeTest {
     }
 
     private static AIPanel openAIPanel(Stage owner, int item) {
-        ((MenuButton) owner.getScene().lookup("#ai-menu")).getItems().get(item).fire();
+        ((MenuButton) owner.getScene().lookup("#ai-menu")).getItems().get(item >= 3 ? item - 1 : item).fire();
         return Window.getWindows().stream().filter(AIPanel.class::isInstance).map(AIPanel.class::cast)
                 .filter(panel -> panel.getOwner() == owner && panel.isShowing()).findFirst().orElseThrow();
     }
@@ -1655,24 +1570,14 @@ class DesktopSmokeTest {
             app.openFile(readingList);
             var name = answerDialog("确定", dialog ->
                     ((TextField) dialog.lookup(".text-field")).setText("图像处理论文"));
-            button(stage, "#new-paper-button").fire();
+            command(stage, "#new-paper-button").fire();
             name.join();
             assertEquals("图像处理论文", title(stage).getText());
             assertTrue(editor(stage).getText().contains("## 阅读材料"));
             assertTrue(editor(stage).getText().contains("## 关联笔记"));
             stage.getScene().getRoot().applyCss();
-            var year = (TextField) stage.getScene().lookup("#paper-year");
-            assertEquals("未知", year.getPromptText());
-            year.setText("无效年份");
-            assertFalse(button(stage, "#save-button").isDisabled());
-            var invalid = answerDialog("确定", dialog -> assertEquals("保存失败", dialog.getHeaderText()));
-            button(stage, "#save-button").fire();
-            invalid.join();
-            assertEquals("无效年份", year.getText());
-            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("保存失败"));
-            year.setText("2026");
-            ((TextArea) stage.getScene().lookup("#paper-authors")).setText("甲\n乙");
-            ((TextArea) stage.getScene().lookup("#paper-method")).setText("局部采样");
+            assertNull(stage.getScene().lookup("#paper-editor"));
+            editor(stage).appendText("\n2026 局部采样\n");
             editor(stage).appendText("\n个人笔记：对照实验。\n\n![实验图](assets/实验%20图.png)\n\n$x^2$\n");
             button(stage, "#save-button").fire();
             assertTrue(button(stage, "#save-button").isDisabled());
@@ -1680,11 +1585,7 @@ class DesktopSmokeTest {
         });
         await(() -> onFx(() -> imageAndMathReady(stage)));
         var saved = repository.read(source.resolve("图像处理论文.md"));
-        assertEquals(List.of("甲", "乙"), saved.paper().authors());
-        assertEquals(2026, saved.paper().year());
-        assertEquals("局部采样", saved.paper().method());
-        assertNull(saved.paper().doi());
-
+        assertTrue(saved.isPaper());
         onFx(() -> {
             app.openFile(readingList);
             editor(stage).setText("阅读入口 [[图像处理论文]]");
@@ -1701,8 +1602,7 @@ class DesktopSmokeTest {
             assertEquals(List.of("图像处理论文"), resultTitles(searchResults(restarted)));
             searchResults(restarted).getSelectionModel().selectFirst();
             restarted.getScene().getRoot().applyCss();
-            assertEquals("2026", ((TextField) restarted.getScene().lookup("#paper-year")).getText());
-            assertEquals("局部采样", ((TextArea) restarted.getScene().lookup("#paper-method")).getText());
+            assertTrue(editor(restarted).getText().contains("2026 局部采样"));
             assertEquals("引用此笔记 · 1", ((TitledPane) restarted.getScene().lookup("#backlinks")).getText());
             return null;
         });
@@ -1713,10 +1613,10 @@ class DesktopSmokeTest {
                 ((TextField) dialog.lookup("#rename-filename")).setText("image-paper");
             });
             var confirmation = answerDialog("重命名", dialog -> assertEquals("确认重命名", dialog.getHeaderText()));
-            button(restarted, "#rename-button").fire();
+            command(restarted, "#rename-button").fire();
             rename.join();
             confirmation.join();
-            button(restarted, "#graph-button").fire();
+            command(restarted, "#graph-button").fire();
             button(restarted, "#graph-relayout").fire();
             button(restarted, "#graph-relayout").fire();
             return null;
@@ -1750,7 +1650,7 @@ class DesktopSmokeTest {
         await(() -> onFx(() -> title(restarted).getText().equals("图像论文")));
         var renamed = new MarkdownNoteRepository(received).read(received.resolve("image-paper.md"));
         assertEquals(saved.id(), renamed.id());
-        assertEquals(saved.paper(), renamed.paper());
+        assertEquals(saved.isPaper(), renamed.isPaper());
         assertFalse(Files.exists(source));
         onFx(() -> {
             fireBacklink(restarted, "阅读清单");
@@ -1767,14 +1667,14 @@ class DesktopSmokeTest {
             Files.writeString(crowded.resolve("note-" + i + ".md"), "Graph case " + i);
         }
         onFx(() -> {
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             button(stage, "#graph-relayout").fire();
             app.openFile(sample);
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             assertEquals("101 篇笔记", ((Label) stage.getScene().lookup("#graph-summary")).getText());
             assertTrue(button(stage, "#graph-relayout").isDisabled());
             assertTrue(stage.getScene().getRoot().lookupAll(".graph-node").isEmpty());
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             search(stage).setText("Graph case 100");
             assertEquals(List.of("note-100"), resultTitles(searchResults(stage)));
             return null;
@@ -1782,11 +1682,11 @@ class DesktopSmokeTest {
         Files.delete(crowded.resolve("note-100.md"));
         onFx(() -> {
             app.openFile(sample);
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             assertEquals("100 篇笔记 · 0 条关联", ((Label) stage.getScene().lookup("#graph-summary")).getText());
             assertFalse(button(stage, "#graph-relayout").isDisabled());
             app.openFile(readingList);
-            button(stage, "#graph-button").fire();
+            command(stage, "#graph-button").fire();
             return null;
         });
         await(() -> onFx(() -> "布局完成".equals(((Label) stage.getScene().lookup("#graph-layout-status")).getText())));
@@ -1811,7 +1711,7 @@ class DesktopSmokeTest {
     }
 
     private LinkNoteApp testApp() {
-        return new LinkNoteApp(MockAIClient::new, false, testWordFile());
+        return new LinkNoteApp();
     }
 
     private static Stage launch(LinkNoteApp app) {
@@ -1846,7 +1746,7 @@ class DesktopSmokeTest {
             assertTrue(dialog.getContentText().contains("id"));
             assertTrue(dialog.getContentText().contains("type"));
         });
-        button(stage, "#rename-button").fire();
+        command(stage, "#rename-button").fire();
         form.join();
         warning.join();
         assertEquals("Legacy notes", title(stage).getText());
@@ -1856,7 +1756,7 @@ class DesktopSmokeTest {
 
         search(stage).setText("Renamed");
         assertTrue(searchResults(stage).getItems().isEmpty());
-        button(stage, "#graph-button").fire();
+        command(stage, "#graph-button").fire();
         assertGraphSummary(stage, 1);
         graphNode(stage, "Legacy notes").fire();
         fireBacklink(stage, "source");
@@ -1884,7 +1784,7 @@ class DesktopSmokeTest {
         results.getSelectionModel().selectFirst();
         discard.join();
         assertEquals("缓存局部性", title(stage).getText());
-        button(stage, "#graph-button").fire();
+        command(stage, "#graph-button").fire();
         assertGraphSummary(stage, 1);
         graphNode(stage, "矩阵分块").fire();
         assertEquals("矩阵分块", title(stage).getText());
@@ -1919,7 +1819,7 @@ class DesktopSmokeTest {
     }
 
     private static void verifyGraph(Stage stage) {
-        var toggle = button(stage, "#graph-button");
+        var toggle = command(stage, "#graph-button");
         toggle.fire();
         assertGraphSummary(stage, 1);
         graphNode(stage, "缓存局部性").fire();

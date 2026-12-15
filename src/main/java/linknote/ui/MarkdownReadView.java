@@ -47,6 +47,10 @@ final class MarkdownReadView {
                 }
             }
         });
-        show(source);
+        String html = markdown.renderReadOnly(source).replace("</style></head>", """
+                body { padding: 8px 10px; font-size: 19px; text-align: center; }
+                p { margin: 0; }
+                </style></head>""");
+        engine.loadContent(html, "text/html");
     }
 }

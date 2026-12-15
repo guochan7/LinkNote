@@ -2,7 +2,6 @@ package linknote;
 
 import linknote.links.LinkIndex;
 import linknote.links.NoteCatalog;
-import linknote.model.PaperData;
 import linknote.search.NoteSearch;
 import linknote.storage.MarkdownNoteRepository;
 import linknote.ui.MarkdownPreview;
@@ -48,7 +47,8 @@ class NoteStorageTest {
     void createsEmptyPaperWithAllThreeSectionsAndReopens() throws IOException {
         var repository = new MarkdownNoteRepository(vault);
         var paper = repository.createPaper("阅读笔记");
-        assertEquals(PaperData.EMPTY, paper.paper());
+        assertTrue(paper.isPaper());
+        assertFalse(paper.yaml().contains("paper:"));
         for (String section : List.of("阅读材料", "阅读笔记", "关联笔记")) {
             assertTrue(paper.body().contains("## " + section));
         }
@@ -80,10 +80,8 @@ class NoteStorageTest {
         var repository = new MarkdownNoteRepository(vault);
         var original = repository.read(file);
         assertTrue(original.isPaper());
-        var edited = new PaperData(List.of("甲"), 2026, "Conference", original.paper().doi(), null,
-                null, "Improved", List.of(), List.of(), "abstract");
-        var saved = repository.save(original, original.title(), original.body(), edited);
-        assertEquals(edited, saved.paper());
+        var saved = repository.save(original, original.title(), original.body());
+        assertTrue(saved.isPaper());
         assertEquals(saved, repository.read(file));
         assertEquals(id, saved.id());
         assertEquals("Personal notes\n", saved.body());
@@ -93,15 +91,15 @@ class NoteStorageTest {
         assertEquals("top-level", header.get("custom"));
         assertEquals("X7", paper.get("lab_code"));
         var unknown = (List<?>) paper.get("unknown_fields");
-        assertTrue(unknown.containsAll(List.of("custom_research_field", "limitations")));
-        assertFalse(unknown.contains("venue"));
+        assertTrue(unknown.containsAll(List.of("custom_research_field", "venue")));
+        assertEquals("Baseline", paper.get("method"));
         var sources = (List<?>) paper.get("sources");
-        assertEquals(false, ((java.util.Map<?, ?>) sources.get(0)).get("verified"));
+        assertEquals(true, ((java.util.Map<?, ?>) sources.get(0)).get("verified"));
         assertEquals(true, ((java.util.Map<?, ?>) sources.get(1)).get("verified"));
 
         String external = Files.readString(file).replace("Personal notes", "External notes");
         Files.writeString(file, external);
-        assertThrows(IOException.class, () -> repository.save(saved, saved.title(), "Mine", edited));
+        assertThrows(IOException.class, () -> repository.save(saved, saved.title(), "Mine"));
         assertEquals(external, Files.readString(file));
     }
 

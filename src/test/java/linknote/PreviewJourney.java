@@ -4,7 +4,6 @@ import javafx.application.Platform;
 import javafx.scene.control.TextArea;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
-import linknote.ai.MockAIClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
@@ -45,11 +44,11 @@ class PreviewJourney {
     @Test void realDocuments(@TempDir Path folder) throws Exception {
         var input=Path.of(System.getProperty("linknote.previewSamples","target/real_preview"));
         boolean baseline=Boolean.getBoolean("linknote.before");
-        String tag=baseline?"before":"after";
+        String tag=System.getProperty("tag","new07");
         Platform.startup(()->Platform.setImplicitExit(false));
         try {
             var app=fx(()->{
-                var a=new LinkNoteApp(MockAIClient::new,true, folder.resolve("words.json"));
+                var a=new LinkNoteApp();
                 stage=new Stage();
                 stage.setOpacity(0);
                 a.start(stage);
@@ -77,7 +76,11 @@ class PreviewJourney {
                         assertEquals(72,((Number)js("document.querySelectorAll('a[data-resolved]').length")).intValue());
                         js("document.querySelectorAll('a[data-section]')[30].click()");
                         await("scrollY>3000 && document.querySelectorAll('.katex').length>5");
-                        capture(input.resolve("chapter.png"));
+                        capture(input.resolve(tag+"chapter.png"));
+                        js("Array.from(document.querySelectorAll('h2,h3,h4')).find(e=>e.textContent.includes('1.6 事件')).scrollIntoView();scrollBy(0,-170)");
+                        capture(input.resolve(tag+"independence.png"));
+                        js("scrollBy(0,380)");
+                        capture(input.resolve(tag+"lower.png"));
                         js("window.scrollTo(0,0)");
                     }
                 }
@@ -117,6 +120,20 @@ class PreviewJourney {
                         System.out.println("KaTeX rendered="+js("document.querySelectorAll('.katex').length")
                                 +" errors="+js("JSON.stringify(Array.from(document.querySelectorAll('.math-error'),e=>e.textContent.slice(0,48)).slice(0,6))"));
                         assertEquals(1972,((Number)js("document.querySelectorAll('.katex').length")).intValue());
+                        assertEquals("[]", js("""
+                            JSON.stringify(Array.from(document.querySelectorAll('.math-inline,.math-display')).filter(e=>{
+                              let s=getComputedStyle(e), k=e.querySelector('.katex-html');
+                              if(!k || k.getBoundingClientRect().height<1) return true;
+                              if(e.classList.contains('math-inline')) return s.overflowX!=='visible' || s.overflowY!=='visible';
+                              const r=e.getBoundingClientRect();
+                              return Array.from(k.querySelectorAll('.base')).some(b=>{
+                                let t=b.getBoundingClientRect();return t.top<r.top-1 || t.bottom>r.bottom+1;
+                              });
+                            }).map(e=>e.textContent.slice(0,14)).slice(0,8))
+                            """));
+                        System.out.println("inline overflow="+js("""
+                          JSON.stringify(Array.from(document.querySelectorAll('.math-inline')).filter(e=>e.clientWidth>0 && (e.scrollWidth>e.clientWidth || e.scrollHeight>e.clientHeight)).map(e=>e.title||e.textContent.slice(0,16)))
+                          """));
                         System.out.println("width="+js("document.documentElement.scrollWidth+' / '+innerWidth"));
                         assertEquals(true, js("document.documentElement.scrollWidth <= innerWidth"));
                     }

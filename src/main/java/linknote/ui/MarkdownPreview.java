@@ -342,46 +342,47 @@ public final class MarkdownPreview {
                 <meta http-equiv="Content-Security-Policy" content="%s">
                 %s
                 <style>
-                body{margin:0;padding:16px 18px 32px;color:#24332f;background:#fff;
-                     font:16px/1.8 "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
+                body{margin:0;padding:16px 18px 32px;color:#243044;background:#fff;
+                     font:16px/1.72 "Microsoft YaHei","Microsoft YaHei UI","Segoe UI",sans-serif;
                      overflow-wrap:break-word;word-break:normal}
                 main{max-width:50em;margin:auto}
-                h1,h2,h3,h4,h5,h6{line-height:1.48;margin:1.55em 0 .6em;color:#183e33;font-weight:700}
-                h1{font-size:24px;padding-bottom:.36em;border-bottom:2px solid #d5e7de}
-                h2{font-size:20px;border-left:4px solid #43816b;padding-left:10px}
-                h3{font-size:17px;color:#215d4e}
+                h1,h2,h3,h4,h5,h6{line-height:1.48;margin:1.22em 0 .48em;color:#111827;font-weight:700}
+                h1{font-size:28px;padding-bottom:.36em;border-bottom:2px solid #e2e8f0}
+                h2{font-size:22px}
+                h3{font-size:17px;color:#1e293b}
                 h4,h5,h6{font-size:16px}
                 body>:first-child,main>:first-child{margin-top:0}
-                p{margin:.6em 0 .9em}
+                p{margin:.6em 0}
                 ul,ol{padding-left:1.55em;margin:.55em 0}
                 li{margin:.27em 0}
                 li>ul,li>ol{margin:.25em 0}
-                hr{border:0;border-top:1px solid #d6e2db;margin:1.7em 0}
-                code{font: .91em/1.6 Consolas,"Microsoft YaHei UI",monospace;background:#eef4f1;
-                     color:#165445;padding:.12em .28em;border-radius:4px;word-break:break-all}
-                pre{background:#f2f6f4;border:1px solid #dce6e0;border-radius:7px;padding:12px 14px;
+                hr{border:0;border-top:1px solid #e2e8f0;margin:1.7em 0}
+                code{font: .91em/1.6 Consolas,"Microsoft YaHei UI",monospace;background:#eff4fc;
+                     color:#1e40af;padding:.12em .28em;border-radius:4px;word-break:break-all}
+                pre{background:#f6f8fb;border:1px solid #e8edf5;border-radius:7px;padding:12px 14px;
                     overflow-x:auto;line-height:1.55;tab-size:4}
-                pre code{background:transparent;padding:0;color:#243833;word-break:normal}
-                blockquote{margin:1em 0;padding:8px 13px;background:#f3f8f5;border-left:3px solid #79a992;
-                           color:#3d574e;font-size:.95em}
+                pre code{background:transparent;padding:0;color:#27364c;word-break:normal}
+                blockquote{margin:1em 0;padding:8px 13px;background:#f4f8ff;border-left:3px solid #85adfa;
+                           color:#405474;font-size:.95em}
                 blockquote p{margin:.26em 0}
-                a[data-linknote-target],a[data-section]{color:#12664e;text-decoration:underline;cursor:pointer}
+                a[data-linknote-target],a[data-section]{color:#2563eb;text-decoration:underline;cursor:pointer}
                 a[data-section]{text-decoration:none}
                 a[data-section]:hover{text-decoration:underline}
                 img{max-width:100%%;height:auto}
                 .image-unavailable{color:#8b422e}
-                .table-scroll{overflow-x:auto;margin:1em 0;border:1px solid #d7e4dc;border-radius:6px}
+                .table-scroll{overflow-x:auto;margin:1em 0;border:1px solid #e1e7f1;border-radius:6px}
                 table{border-collapse:collapse;width:100%%;font-size:15px;line-height:1.62}
-                th,td{border:1px solid #dce5dd;padding:7px 10px;vertical-align:top;text-align:left;min-width:4em;
+                th,td{border:1px solid #e1e7f1;padding:7px 10px;vertical-align:top;text-align:left;min-width:4em;
                     word-wrap:break-word;overflow-wrap:anywhere}
                 td:first-child{min-width:5em}
-                th{background:#eaf3ee;color:#224c3e;font-weight:600}
-                tr:nth-child(even){background:#f7faf8}
-                .math-display{display:block;max-width:100%%;overflow-x:auto;padding:.28em 0;text-align:center}
-                .math-inline{display:inline-block;max-width:100%%;vertical-align:middle;overflow-x:auto;overflow-y:hidden}
-                .math-inline .katex{font-size:1.05em}
+                th{background:#f0f5ff;color:#27364d;font-weight:600}
+                tr:nth-child(even){background:#f9fbfe}
+                .math-display{display:block;max-width:100%%;overflow-x:auto;overflow-y:hidden;padding:.34em 0;text-align:center}
+                .math-inline{display:inline;vertical-align:baseline;overflow:visible}
+                .math-inline .katex{font-size:1.06em;white-space:normal}
+                .math-inline .base{white-space:nowrap}
                 .math-error{color:#9d4028}
-                .katex-display{margin:.35em 0}
+                .katex-display{margin:0}
                 .math-display .katex-display>.katex{width:max-content;min-width:100%%;text-align:center}
                 .math-display.pending{height:3.6em;overflow:hidden}
                 .pending{visibility:hidden}

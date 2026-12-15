@@ -28,13 +28,13 @@ class WindowsCredentialsTest {
         var sample = "test-only-配置".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         assertArrayEquals(empty, vault.call("load", empty));
         try {
-            var settings = new AIProfile(false, vault);
+            var settings = new AIProfile(vault);
             var expected = new AIProfile.Config("https://example.invalid/v1/chat/completions", "模型", "test-only", 55);
             settings.persist(expected).get(10, java.util.concurrent.TimeUnit.SECONDS);
             for (int i = 0; i < 5; i++) {
-                var restored = new AIProfile(false, new WindowsCredentials(name));
+                var restored = new AIProfile(new WindowsCredentials(name));
                 assertEquals(expected, restored.config());
-                assertFalse(restored.debug());
+
                 for (int action = 0; action < 4; action++) {
                     try (var ignored = restored.config().connect()) {
                         assertEquals(55, restored.config().seconds());

@@ -56,7 +56,7 @@ class MarkdownImportTest {
         var after = repository.read(existing);
         assertEquals(before.id(), after.id());
         assertEquals(before.body(), after.body());
-        assertEquals(before.paper(), after.paper());
+        assertEquals(before.isPaper(), after.isPaper());
         assertEquals("阅读报告", after.title());
         assertTrue(after.yaml().contains("project:"));
         assertTrue(after.yaml().contains("algorithms"));
@@ -72,7 +72,7 @@ class MarkdownImportTest {
         var plan = repository.prepareImport(managed.path(), repository.root());
         var imported = plan.save().note();
         assertEquals(managed.id(), imported.id());
-        assertEquals(managed.paper(), imported.paper());
+        assertEquals(managed.isPaper(), imported.isPaper());
         assertArrayEquals(Files.readAllBytes(managed.path()), Files.readAllBytes(imported.path()));
 
         Path other = repository.createFolder(repository.root(), "其他");

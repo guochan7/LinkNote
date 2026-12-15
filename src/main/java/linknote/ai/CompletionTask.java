@@ -105,19 +105,4 @@ public record CompletionTask(String formula, String context, boolean display)
     private static IllegalStateException invalid() {
         return new IllegalStateException("模型返回的公式建议不符合整式格式，请重新补全。");
     }
-
-    public String mockAnswer() {
-        String example = switch (formula.replaceAll("\\s+", "")) {
-            case "S=1/2ab", "S=ab/2" -> "S=\\frac{1}{2}ab";
-            case "S=" -> context.contains("夹角") ? "S=\\frac{1}{2}ab\\sin C"
-                    : context.contains("直角") ? "S=\\frac{1}{2}ab" : "";
-            case "E_k=" -> "E_k=\\frac{1}{2}mv^2";
-            case "x^2+y^2=" -> "x^2+y^2=z^2";
-            case "x", "x^" -> "x^2";
-            case "\\frac{a}{b}" -> "\\frac{a^2}{b}";
-            default -> "";
-        };
-        return JSON.valueToTree(Map.of("status", example.isEmpty() ? "no_suggestion" : "ok",
-                "formula", example)).toString();
-    }
 }

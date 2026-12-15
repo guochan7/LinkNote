@@ -46,6 +46,10 @@ final class MathSyntax implements InlineParserExtension {
                 break;
             }
             var source = input.subSequence(contentStart, end);
+            // Adjacent MIPS register names such as $t0=…，$t1 are plain text.
+            if (!display && source.toString().matches("(?:[astvk][0-9]|sp|ra|zero|fp)(?:[=，、。；].*)?")
+                    && input.subSequence(end, Math.min(input.length(), end+8)).toString()
+                            .matches("\\$(?:[astvk][0-9]|sp|ra|zero|fp)(?:\\W.*)?")) return false;
             if (source.toString().isBlank() || !display && source.toString().matches(
                     "(?s)\\s*\\d+(?:[.,]\\d+)?\\s+\\S[^+*/=^_\\\\-]*")) {
                 return false;

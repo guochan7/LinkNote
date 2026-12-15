@@ -9,28 +9,26 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 public final class AIService implements AutoCloseable {
-    public record Result<R>(UUID taskId, NoteSnapshot snapshot, boolean mock, R value) { }
+    public record Result<R>(UUID taskId, NoteSnapshot snapshot, R value) { }
 
     private final AIClient client;
     private final Executor executor;
-    private final boolean mock;
     private final int timeoutSeconds;
 
-    public AIService(AIClient client, Executor executor, boolean mock) {
-        this(client, executor, mock, 30);
+    public AIService(AIClient client, Executor executor) {
+        this(client, executor, 30);
     }
 
-    public AIService(AIClient client, Executor executor, boolean mock, int timeoutSeconds) {
+    public AIService(AIClient client, Executor executor, int timeoutSeconds) {
         this.timeoutSeconds = timeoutSeconds;
         this.client = client;
         this.executor = executor;
-        this.mock = mock;
     }
 
     public <R> CompletableFuture<Result<R>> submit(AITask<R> task, NoteSnapshot snapshot) {
         UUID taskId = UUID.randomUUID();
         var reply = client.complete(task.instructions(), task.prompt(), task.maxTokens());
-        var result = reply.thenApplyAsync(answer -> new Result<>(taskId, snapshot, mock, task.parse(answer)), executor)
+        var result = reply.thenApplyAsync(answer -> new Result<>(taskId, snapshot, task.parse(answer)), executor)
                 .orTimeout(timeoutSeconds, TimeUnit.SECONDS);
         result.whenComplete((value, failure) -> {
             if (failure != null && !reply.isDone()) {

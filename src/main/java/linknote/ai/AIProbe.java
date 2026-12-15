@@ -14,8 +14,6 @@ public final class AIProbe {
             Reply only with a JSON object containing two nonempty strings: "text" (a short explanation)
             and "latex" (the complete expression, without dollar delimiters).
             """;
-    private static final String SAMPLE = "{\"text\":\"Pythagorean theorem\",\"latex\":\"x^2+y^2=z^2\"}";
-
     record Result(String text, String latex) {
     }
 
@@ -31,14 +29,14 @@ public final class AIProbe {
     }
 
     public static void main(String[] arguments) {
-        boolean mock = arguments.length == 1 && "--mock".equals(arguments[0]);
-        String mode = mock ? "Mock" : "真实 API";
-        if (!mock && (arguments.length != 1 || !"--live".equals(arguments[0]))) {
-            System.err.println("用 --mock 执行本地验证，或用 --live 验证已配置的真实端点。");
+
+        String mode = "真实 API";
+        if ((arguments.length != 1 || !"--live".equals(arguments[0]))) {
+            System.err.println("用 --live 验证已配置的真实端点。");
             System.exit(2);
         }
         try {
-            AIClient client = mock ? new MockAIClient(SAMPLE) : liveClient();
+            AIClient client = liveClient();
             long start = System.nanoTime();
             Result result = run(client).orTimeout(30, TimeUnit.SECONDS).join();
             System.out.printf("%s · 文本 %d 字符 · LaTeX %d 字符 · %d ms%n", mode,

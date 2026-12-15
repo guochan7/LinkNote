@@ -11,7 +11,7 @@ class CompletionTaskTest {
     @Test
     void acceptsOnlyShortCluesForMissingInformation() {
         var task = new CompletionTask("E =", "", false);
-        assertTrue(task.parse(task.mockAnswer()).hint().contains("E"));
+        assertTrue(task.parse("{\"status\":\"no_suggestion\",\"formula\":\"\",\"hint\":\"请说明 E 的含义\"}").hint().contains("E"));
         assertFalse(task.parse("{\"status\":\"ok\",\"formula\":\"mc^2\"}").hasSuggestion());
         assertEquals("定义变量", task.parse("{\"status\":\"no_suggestion\",\"formula\":\"\",\"hint\":\"定义变量\"}").hint());
         assertThrows(IllegalStateException.class, () -> task.parse("{\"status\":\"ok\",\"formula\":\"x\",\"hint\":\"a\"}"));

@@ -38,7 +38,7 @@ class AIProbeTest {
         assertThrows(IllegalArgumentException.class, () -> new CompatibleAIClient(
                 URI.create("https://example.invalid/v1/chat/completions"), "", "test-model"));
         AIClient timeout = (prompt, tokens) -> CompletableFuture.failedFuture(new HttpTimeoutException("test"));
-        try (var service = new AIService(timeout, Runnable::run, true)) {
+        try (var service = new AIService(timeout, Runnable::run)) {
             var failure = assertThrows(CompletionException.class,
                     () -> service.submit(new ReadingTask("合成材料"), null).join());
             assertEquals("AI 请求超时。", AIService.errorMessage(failure));
@@ -80,7 +80,7 @@ class AIProbeTest {
                     Map.of("content", "{\"status\":\"ok\",\"formula\":\"a^2\"}"))))));
             var formula = new CompletionTask("a", "确认发送的说明", false);
             try (var formulaService = new AIService(new CompatibleAIClient(endpoint, "test-only-key", "fake-model"),
-                    Runnable::run, false)) {
+                    Runnable::run)) {
                 assertEquals("a^2", formulaService.submit(formula, null).get(10, TimeUnit.SECONDS).value().formula());
             }
             var messages = json.readTree(requestBody.get()).path("messages");

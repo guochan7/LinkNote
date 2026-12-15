@@ -29,7 +29,6 @@ import linknote.ai.NoteSnapshot;
 import linknote.ai.PaperTask;
 import linknote.ai.ReadingTask;
 import linknote.ai.WritingTask;
-import linknote.model.PaperData;
 import linknote.model.PaperField;
 
 import java.io.IOException;
@@ -40,26 +39,25 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 public final class AIPanel extends Stage {
-    public record Context(NoteSnapshot snapshot, String title, String sourceText, String sourceLabel, PaperData paper) { }
-    public record FormulaInput(String source, String nearby, boolean display, FormulaAdopter adopter) { }
+    public record Context(NoteSnapshot snapshot, String title, String sourceText, String sourceLabel, boolean paper) { }
+    public record FormulaInput(String source, String nearby, boolean display, boolean unclosed, FormulaAdopter adopter) { }
 
     @FunctionalInterface
     public interface Adopter {
-        void save(List<PaperTask.Suggestion> selected, PaperTask.Scope scope, String materialToAppend, boolean mock)
+        void save(List<PaperTask.Suggestion> selected, PaperTask.Scope scope)
                 throws IOException;
     }
 
     @FunctionalInterface
     public interface FormulaAdopter {
-        void replace(String suggestion, boolean mock) throws IOException;
+        void replace(String suggestion) throws IOException;
     }
 
     @FunctionalInterface
     public interface TextAdopter {
-        void save(String value, boolean mock) throws IOException;
+        void save(String value) throws IOException;
     }
 
     private final boolean writing;
@@ -68,7 +66,7 @@ public final class AIPanel extends Stage {
     private final BooleanSupplier current;
     private final Adopter adopter;
     private final FormulaInput formula;
-    private final Function<String, AIClient> makeMock;
+    private final java.util.function.Supplier<AIClient> clientFactory;
     private final AISettings settings;
     private final CheckBox nearby = new CheckBox("同时发送下方附近文字");
     private final TextArea material = new TextArea();
@@ -79,35 +77,33 @@ public final class AIPanel extends Stage {
     private final Map<PaperTask.Suggestion, CheckBox> proposed = new LinkedHashMap<>();
     private final Label sending = new Label();
     private final Label status = new Label();
-    private final VBox output = new VBox(10);
-    private final Button test = new Button("测试连接");
+    private final VBox output = new VBox(5);
     private final Button run = new Button("确认并执行");
     private final Button cancel = new Button("取消");
     private final Button apply = new Button("保存选中字段");
-    private final CheckBox append = new CheckBox("同时将材料追加到正文");
     private CompletableFuture<?> ongoing;
     private AIService service;
 
     public AIPanel(Stage owner, Context context, BooleanSupplier current, boolean writing, TextAdopter saveText, Adopter adopter,
-                   Function<String, AIClient> makeMock, AIProfile profile, Runnable openHelp) {
-        this(owner, context, current, writing, saveText, adopter, null, makeMock, profile, openHelp);
+                   java.util.function.Supplier<AIClient> clientFactory, AIProfile profile, Runnable openHelp) {
+        this(owner, context, current, writing, saveText, adopter, null, clientFactory, profile, openHelp);
     }
 
     public AIPanel(Stage owner, Context context, BooleanSupplier current, FormulaInput formula,
-                   Function<String, AIClient> makeMock, AIProfile profile, Runnable openHelp) {
-        this(owner, context, current, false, null, null, formula, makeMock, profile, openHelp);
+                   java.util.function.Supplier<AIClient> clientFactory, AIProfile profile, Runnable openHelp) {
+        this(owner, context, current, false, null, null, formula, clientFactory, profile, openHelp);
     }
 
     private AIPanel(Stage owner, Context context, BooleanSupplier current, boolean writing, TextAdopter saveText,
                     Adopter adopter, FormulaInput formula,
-                    Function<String, AIClient> makeMock, AIProfile profile, Runnable openHelp) {
+                    java.util.function.Supplier<AIClient> clientFactory, AIProfile profile, Runnable openHelp) {
         this.writing = writing;
         this.saveText = saveText;
         this.context = context;
         this.current = current;
         this.adopter = adopter;
         this.formula = formula;
-        this.makeMock = makeMock;
+        this.clientFactory = clientFactory;
         settings = new AISettings(profile);
         initOwner(owner);
         String action = writing ? "AI 智能整理" : formula != null ? "AI 公式补全" : paper() ? "AI 论文提取" : "AI 总结";
@@ -122,15 +118,19 @@ public final class AIPanel extends Stage {
         material.setWrapText(true);
         material.setPrefRowCount(formula == null ? 6 : 2);
         sending.setWrapText(true);
+        sending.setTooltip(new javafx.scene.control.Tooltip());
+        sending.getTooltip().textProperty().bind(sending.textProperty());
         status.setId("ai-status");
         status.setWrapText(true);
         run.setId("ai-send");
         cancel.setId("ai-cancel");
         apply.setId("ai-adopt");
-        append.setId("ai-append-material");
+        if (formula != null) {
+            cancel.visibleProperty().bind(cancel.disableProperty().not());
+            cancel.managedProperty().bind(cancel.visibleProperty());
+        }
         cancel.setDisable(true);
         apply.setDisable(true);
-        settings.setMaxHeight(Region.USE_PREF_SIZE);
         Node resultArea = output;
         if (paper()) {
             var resultScroll = new ScrollPane(output);
@@ -142,70 +142,94 @@ public final class AIPanel extends Stage {
         var help = new Button("帮助");
         help.setId("ai-help");
         help.setOnAction(event -> openHelp.run());
-        test.setId("ai-test-connection");
-        test.setTooltip(new javafx.scene.control.Tooltip("只发送固定测试文本。真实 API 可能计费。"));
-        test.setOnAction(event -> testConnection());
         var setup = new Button("AI 设置");
         setup.setId("ai-settings");
         setup.setOnAction(e -> profile.edit(this));
         var options = new HBox(9, setup, help);
-        var root = new VBox(9, options);
+        var root = new VBox(6, options);
         Runnable refresh = () -> {
             cancelRequest();
             clearResult();
             status.setText("AI 设置已更新。");
-            root.getChildren().remove(settings);
-            options.getChildren().remove(test);
-            if (profile.debug()) {
-                options.getChildren().add(test);
-                root.getChildren().add(1, settings);
-            }
             updateRange();
         };
         profile.listen(refresh);
-        if (profile.debug()) {
-            options.getChildren().add(test);
-            root.getChildren().add(settings);
-        }
         if (paper()) {
             root.getChildren().addAll(new HBox(9, new Label("材料范围"), scope), selectFields());
         }
-        if (writing) {
-            var left = new VBox(6, new Label("原文 · " + context.sourceLabel()), materialTabs());
-            VBox.setVgrow(left.getChildren().get(1), Priority.ALWAYS);
-            var right = new VBox(6, new Label("整理建议"), output);
-            var panes = new javafx.scene.control.SplitPane(left, right);
-            VBox.setVgrow(panes, Priority.ALWAYS);
-            root.getChildren().addAll(sending, panes, new HBox(9, run, cancel), status);
-        } else if (formula != null) {
-            run.setText("生成完整公式");
-            var split = new javafx.scene.control.SplitPane(formulaMaterial(), output);
-            split.setPrefHeight(280);
-            VBox.setVgrow(split, Priority.ALWAYS);
+        initStyle(javafx.stage.StageStyle.UNDECORATED);
+        var exit = new Button(formula == null ? "返回编辑" : "Esc 关闭");
+        exit.setOnAction(event -> close());
+        var spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        options.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        var heading = new Label(action);
+        heading.getStyleClass().add("ai-heading");
+        options.getChildren().setAll(heading, spacer, setup, help, exit);
+        root.getStyleClass().add("ai-panel");
+        if (formula != null) {
+            run.setText("重新生成");
             nearby.setId("ai-nearby");
             nearby.selectedProperty().addListener((obs, old, value) -> inputChanged());
             var local = sourceBox("ai-context", formula.nearby());
-            if (!formula.nearby().isBlank()) root.getChildren().addAll(nearby, local);
-            root.getChildren().addAll(new Label("补充要求（可选）"), material, sending,
-                    new HBox(9, run, cancel), status, split);
+            var details = new VBox(6, material);
+            if (!formula.nearby().isBlank()) details.getChildren().addAll(nearby, local);
+            var extra = new javafx.scene.control.TitledPane("补充要求与附近文字", details);
+            extra.setAnimated(false);
+            extra.setExpanded(false);
+            var original = sourceBox("ai-original", formula.source());
+            original.setPrefRowCount(1);
+            root.getChildren().addAll(original, output, status, new HBox(8,run,cancel), extra, sending);
+            extra.expandedProperty().addListener((obs,old,value)-> {
+                setHeight(value ? 562 : 382);
+                locate(owner);
+            });
         } else {
-            root.getChildren().addAll(sending, materialTabs(), new HBox(9, run, cancel), status, resultArea);
+            var left = new VBox(6, new Label(paper() ? "论文材料" : "原文 · " + context.sourceLabel()), materialTabs());
+            VBox.setVgrow(left.getChildren().get(1), Priority.ALWAYS);
+            var right = new VBox(6, new Label(paper() ? "选中内容将追加到笔记" : writing ? "整理建议" : "总结建议"), resultArea);
+            var panes = new javafx.scene.control.SplitPane(left, right);
+            VBox.setVgrow(panes, Priority.ALWAYS);
+            root.getChildren().addAll(sending, panes, new HBox(9, run, cancel), status);
         }
-        root.setPadding(new Insets(14));
+        root.setPadding(new Insets(12));
         var scroll = new ScrollPane(root);
         scroll.setFitToWidth(true);
         scroll.setFitToHeight(true);
-        var scene = new Scene(scroll, writing || formula != null ? 960 : 680, writing ? 630 : formula != null ? 710 : paper() ? 655 : 540);
+        var scene = new Scene(scroll, formula != null ? 420 : owner.getScene().getWidth(),
+                formula != null ? 382 : owner.getScene().getHeight());
         scene.getStylesheets().addAll(owner.getScene().getStylesheets());
         setScene(scene);
-        setMinWidth(510);
+        scene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() == javafx.scene.input.KeyCode.ESCAPE) {
+                event.consume();
+                close();
+            } else if (formula != null && event.getCode() == javafx.scene.input.KeyCode.TAB
+                    && !event.isShiftDown() && !event.isControlDown() && !apply.isDisabled() && apply.getScene() == scene) {
+                event.consume();
+                apply.fire();
+            }
+        });
+        setOnShown(event -> {
+            locate(owner);
+            if (formula != null) {
+                if (clientFactory == null && profile.config().key().isBlank()) {
+                    status.setText("请在 AI 设置中保存配置，再点击生成。");
+                    run.setText("生成");
+                } else send();
+            }
+        });
         run.setOnAction(event -> send());
         cancel.setOnAction(event -> cancelRequest());
-        settings.onScenarioChange(this::inputChanged);
         scope.valueProperty().addListener((obs, before, after) -> inputChanged());
         material.textProperty().addListener((obs, before, after) -> inputChanged());
 
-        setOnHidden(event -> { cancelRequest(); profile.listen(() -> {}); });
+        setOnHidden(event -> {
+            cancelRequest();
+            profile.listen(() -> {});
+            var editor = owner.getScene().lookup("#note-editor");
+            if (editor != null) editor.requestFocus();
+        });
         updateRange();
     }
 
@@ -234,14 +258,27 @@ public final class AIPanel extends Stage {
         return tabs;
     }
 
-    private Node formulaMaterial() {
-        var original = new MarkdownReadView("ai-formula-original-preview");
-        var notice = new Label();
-        original.showFormula(formula.source(), formula.display(), valid -> {
-            if (!valid) notice.setText("原式暂无法渲染，可继续生成。");
-        });
-        VBox.setVgrow(original.view(), Priority.ALWAYS);
-        return new VBox(6, new Label("原始公式"), sourceBox("ai-original", formula.source()), original.view(), notice);
+    private void locate(Stage owner) {
+        var bounds = owner.getScene().getRoot().localToScreen(owner.getScene().getRoot().getBoundsInLocal());
+        if (bounds == null) return;
+        if (formula == null) {
+            setX(bounds.getMinX());
+            setY(bounds.getMinY());
+            return;
+        }
+        var editor = (TextArea) owner.getScene().lookup("#note-editor");
+        if (editor == null || !(editor.getSkin() instanceof javafx.scene.control.skin.TextAreaSkin skin)) return;
+        editor.layout();
+        var caret = editor.localToScreen(skin.getCaretBounds());
+        if (caret == null) return;
+        var screen = javafx.stage.Screen.getScreensForRectangle(caret.getMinX(), caret.getMinY(), 1, 1)
+                .stream().findFirst().orElse(javafx.stage.Screen.getPrimary()).getVisualBounds();
+        double below = screen.getMaxY() - caret.getMaxY() - 6;
+        double above = caret.getMinY() - screen.getMinY() - 6;
+        double h = Math.min(getHeight(), Math.max(above, below));
+        setHeight(h);
+        setX(Math.clamp(caret.getMinX(), screen.getMinX(), Math.max(screen.getMinX(), screen.getMaxX()-getWidth())));
+        setY(below >= h ? caret.getMaxY()+6 : caret.getMinY()-h-6);
     }
 
     private String formulaContext() {
@@ -288,12 +325,13 @@ public final class AIPanel extends Stage {
 
     private void updateRange() {
         String range = paper() ? "粘贴的" + scope.getValue() : context.sourceLabel();
-        String target = mock() ? "Mock · 本机模拟" : settings.targetLabel();
+        String target = settings.targetLabel();
         int length = material.getText().length();
         if (formula != null) {
             length = formula.source().length() + formulaContext().length();
         }
-        sending.setText("待处理 " + range + " · " + length + " 字符 · " + target);
+        sending.setText((formula == null ? "待处理 " + range : nearby.isSelected() ? "公式及附近文字" : "公式及补充要求")
+                + " · " + length + " 字符 · " + target);
     }
 
     private void showMaterial(MarkdownReadView materialPreview) {
@@ -314,23 +352,6 @@ public final class AIPanel extends Stage {
         }
     }
 
-    private void testConnection() {
-        if (ongoing != null) return;
-        try {
-            start(new AITask<String>() {
-                public String prompt() { return "LinkNote connection test. Reply OK."; }
-                public int maxTokens() { return 128; }
-                public String parse(String value) {
-                    if (value.isBlank()) throw new IllegalStateException("连接测试未收到文本。");
-                    return value;
-                }
-            }, "OK", result -> status.setText(result.mock() ? "Mock · 模拟连接成功" : "连接成功 · " + settings.targetLabel()));
-        } catch (IllegalArgumentException invalid) {
-            status.setText(invalid.getMessage());
-            settings.setExpanded(true);
-        }
-    }
-
     private void send() {
         if (ongoing != null || !current.getAsBoolean()) {
             return;
@@ -339,33 +360,26 @@ public final class AIPanel extends Stage {
             String text = material.getText();
             if (formula != null) {
                 var task = new CompletionTask(formula.source(), formulaContext(), formula.display());
-                start(task, mock() ? task.mockAnswer() : null, this::showCompletion);
+                start(task, this::showCompletion);
             } else if (writing) {
                 var task = new WritingTask(text);
-                start(task, mock() ? "## 整理示例\n\n" + text : null, this::showWriting);
+                start(task, this::showWriting);
             } else if (paper()) {
                 var selected = requested.entrySet().stream().filter(entry -> entry.getValue().isSelected())
                         .map(Map.Entry::getKey).toList();
                 var task = new PaperTask(text, scope.getValue(), selected);
-                start(task, mock() ? task.mockAnswer() : null, result -> showSuggestions(task, result));
+                start(task, result -> showSuggestions(task, result));
             } else {
-                start(new ReadingTask(text), mock() ? "Mock 总结 · " + previewExcerpt(text) : null,
-                        this::showSummary);
+                start(new ReadingTask(text), this::showSummary);
             }
         } catch (IllegalArgumentException invalid) {
             status.setText(invalid.getMessage());
         }
     }
 
-    private static String previewExcerpt(String text) {
-        int end = text.offsetByCodePoints(0, Math.min(110, text.codePointCount(0, text.length())));
-        return text.substring(0, end).strip();
-    }
-
-    private <R> void start(AITask<R> task, String mockAnswer, Consumer<AIService.Result<R>> show) {
-        boolean useMock = mock();
-        AIClient client = useMock ? settings.simulate(() -> makeMock.apply(mockAnswer)) : settings.connect();
-        service = new AIService(client, ForkJoinPool.commonPool(), useMock, settings.timeoutSeconds());
+    private <R> void start(AITask<R> task, Consumer<AIService.Result<R>> show) {
+        AIClient client = clientFactory == null ? settings.connect() : clientFactory.get();
+        service = new AIService(client, ForkJoinPool.commonPool(), settings.timeoutSeconds());
         CompletableFuture<AIService.Result<R>> request;
         try {
             request = service.submit(task, context.snapshot());
@@ -375,7 +389,7 @@ public final class AIPanel extends Stage {
         }
         clearResult();
         setBusy(true);
-        status.setText(useMock ? "Mock · 正在处理" : "正在等待模型回答");
+        status.setText("正在等待模型回答");
         ongoing = request;
         request.whenComplete((result, failure) -> Platform.runLater(() -> {
             if (ongoing != request || !isShowing()) {
@@ -383,10 +397,9 @@ public final class AIPanel extends Stage {
             }
             finishRequest();
             if (failure != null) {
-                status.setText((useMock ? "Mock · " : "") + AIService.errorMessage(failure));
+                status.setText(AIService.errorMessage(failure));
             } else {
                 show.accept(result);
-                test.setDisable(!output.getChildren().isEmpty());
                 documentChanged();
             }
         }));
@@ -409,7 +422,7 @@ public final class AIPanel extends Stage {
         });
         configureTextSave(result, "确认应用并保存");
         output.getChildren().setAll(tabs, new FlowPane(8, 6, reject, copy, apply));
-        status.setText((result.mock() ? "Mock · " : "") + "整理前 " + material.getLength() + " 字符，整理后 "
+        status.setText("整理前 " + material.getLength() + " 字符，整理后 "
                 + result.value().length() + " 字符。请核对事实和数字，确认后保存当前草稿。");
     }
 
@@ -423,9 +436,9 @@ public final class AIPanel extends Stage {
             }
             apply.setDisable(true);
             try {
-                saveText.save(result.value(), result.mock());
+                saveText.save(result.value());
                 run.setDisable(true);
-                status.setText((result.mock() ? "Mock · " : "") + (writing ? "已保存整理结果" : "已追加并保存总结"));
+                status.setText((writing ? "已保存整理结果" : "已追加并保存总结"));
             } catch (IOException failure) {
                 apply.setDisable(!current.getAsBoolean());
                 status.setText("原稿与建议已保留。" + failure.getMessage());
@@ -434,7 +447,7 @@ public final class AIPanel extends Stage {
     }
 
     private void showSummary(AIService.Result<String> result) {
-        status.setText(result.mock() ? "Mock · 总结已返回" : "总结已返回");
+        status.setText("总结已返回");
         var summary = new MarkdownReadView("ai-summary");
         summary.show(result.value());
         VBox.setVgrow(summary.view(), Priority.ALWAYS);
@@ -456,45 +469,45 @@ public final class AIPanel extends Stage {
         if (!current.getAsBoolean()) {
             return;
         }
-        String modeLabel = result.mock() ? "Mock · " : "";
         if (!result.value().hasSuggestion()) {
             run.setText("重新生成");
-            status.setText(modeLabel + result.value().hint());
+            status.setText(result.value().hint());
             return;
         }
         String combined = result.value().formula();
         var preview = new MarkdownReadView("ai-formula-preview");
         VBox.setVgrow(preview.view(), Priority.ALWAYS);
-        var copy = new Button("复制 LaTeX");
-        copy.setOnAction(e -> {
-            var data = new ClipboardContent();
-            data.putString(combined);
-            Clipboard.getSystemClipboard().setContent(data);
-        });
-        var reject = new Button("保留原文");
-        reject.setOnAction(e -> close());
-        output.getChildren().setAll(new Label("生成的完整公式"), sourceBox("ai-formula-source", combined),
-                preview.view(), new FlowPane(8, 6, copy, reject, apply));
-        apply.setText("确认替换");
+        var code = sourceBox("ai-formula-source", combined);
+        if (formula.unclosed()) {
+            var mark = formula.display() ? "$$" : "$";
+            code.setText(mark + combined + mark);
+        }
+        code.setPrefRowCount(1);
+        preview.view().setPrefHeight(78);
+        output.getChildren().setAll(preview.view(), code);
+        apply.setText("Tab 接受");
+        apply.getStyleClass().add("primary");
+        var actions = (HBox) run.getParent();
+        if (!actions.getChildren().contains(apply)) actions.getChildren().add(0, apply);
         run.setText("重新生成");
-        apply.setOnAction(event -> adoptFormula(combined, result.mock()));
-        status.setText(modeLabel + "正在验证公式预览。");
+        apply.setOnAction(event -> adoptFormula(combined));
+        status.setText("正在验证公式预览。");
         preview.showFormula(combined, formula.display(), valid -> {
             if (isShowing() && output.getChildren().contains(preview.view()) && current.getAsBoolean()) {
                 apply.setDisable(!valid);
-                status.setText(modeLabel + (valid ? "请核对渲染结果及公式含义。"
+                status.setText((valid ? "请核对渲染结果及公式含义。"
                         : "生成公式无法渲染，请重新补全。"));
             }
         });
     }
 
-    private void adoptFormula(String insertion, boolean mock) {
+    private void adoptFormula(String insertion) {
         if (!current.getAsBoolean()) {
             documentChanged();
             return;
         }
         try {
-            formula.adopter().replace(insertion, mock);
+            formula.adopter().replace(insertion);
             close();
         } catch (IOException invalid) {
             status.setText(invalid.getMessage());
@@ -502,7 +515,7 @@ public final class AIPanel extends Stage {
     }
 
     private void showSuggestions(PaperTask task, AIService.Result<List<PaperTask.Suggestion>> result) {
-        status.setText((result.mock() ? "Mock · " : "") + "基于" + task.scope() + "提取。请逐项审核。");
+        status.setText("基于" + task.scope() + "提取。请逐项审核。");
         for (PaperTask.Suggestion suggestion : result.value()) {
             var field = suggestion.field();
             var take = new CheckBox(field.label());
@@ -510,8 +523,7 @@ public final class AIPanel extends Stage {
             take.setDisable(!suggestion.known() || field == PaperField.TITLE);
             take.selectedProperty().addListener((obs, before, after) -> updateApply());
             proposed.put(suggestion, take);
-            String previous = displayValue(field == PaperField.TITLE ? context.title() : field.value(context.paper()));
-            String description = "原值：" + previous + "\n建议：" + displayValue(suggestion.value());
+            String description = "建议：" + displayValue(suggestion.value());
             if (suggestion.known()) {
                 description += "\n原文依据：" + suggestion.evidence() + "（未核验）";
                 if (field == PaperField.TITLE) {
@@ -524,13 +536,12 @@ public final class AIPanel extends Stage {
             row.setPadding(new Insets(4, 5, 7, 5));
             output.getChildren().add(row);
         }
-        append.setSelected(false);
-        apply.setOnAction(event -> adopt(task, result.mock()));
-        output.getChildren().addAll(append, new Label("只保存勾选的字段。灰色项缺少原文依据或需使用重命名。"), apply);
+        apply.setOnAction(event -> adopt(task));
+        output.getChildren().addAll(new Label("选中内容将追加到正文。灰色项缺少原文依据或需使用重命名。"), apply);
         updateApply();
     }
 
-    private void adopt(PaperTask task, boolean mock) {
+    private void adopt(PaperTask task) {
         if (!current.getAsBoolean()) {
             documentChanged();
             return;
@@ -542,11 +553,10 @@ public final class AIPanel extends Stage {
             return;
         }
         try {
-            adopter.save(selected, task.scope(), append.isSelected() ? task.material() : null, mock);
+            adopter.save(selected, task.scope());
             apply.setDisable(true);
             proposed.values().forEach(check -> check.setDisable(true));
-            append.setDisable(true);
-            status.setText(mock ? "Mock · 已保存选中字段" : "已保存选中字段");
+            status.setText("已保存选中字段");
         } catch (IOException failure) {
             status.setText("保存失败，建议与原草稿已保留。 " + failure.getMessage());
         }
@@ -558,32 +568,25 @@ public final class AIPanel extends Stage {
 
     private void clearResult() {
         output.getChildren().clear();
-        test.setDisable(ongoing != null);
         proposed.clear();
         apply.setDisable(true);
-        append.setDisable(false);
+        if (formula != null && apply.getParent() instanceof HBox bar) bar.getChildren().remove(apply);
     }
 
     private void updateApply() {
         long count = proposed.values().stream().filter(box -> !box.isDisabled() && box.isSelected()).count();
-        apply.setText("保存选中字段（" + count + "）");
+        apply.setText("追加并保存（" + count + "）");
         apply.setDisable(!current.getAsBoolean() || count == 0);
     }
 
     private boolean paper() {
-        return context.paper() != null;
-    }
-
-    private boolean mock() {
-        return profile.debug();
+        return context.paper();
     }
 
     private void setBusy(boolean busy) {
         run.setDisable(busy || !current.getAsBoolean());
         cancel.setDisable(!busy);
-        test.setDisable(busy || !output.getChildren().isEmpty());
         nearby.setDisable(busy);
-        settings.setDisable(busy);
         material.setEditable(!busy && (paper() || formula != null));
         scope.setDisable(busy);
         requested.values().forEach(check -> check.setDisable(busy));

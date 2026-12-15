@@ -15,6 +15,13 @@ class MarkdownPreviewTest {
     private final MarkdownPreview preview = new MarkdownPreview();
 
     @Test
+    void separatesRegisterNamesFromEquations() {
+        assertTrue(preview.formulaAt("$t0=&a[i]，$t1=&a[j]。", 3).isEmpty());
+        assertTrue(preview.formulaAt("$t0=2$，$t1=3$", 2).isPresent());
+        assertTrue(preview.formulaAt("若 $A_1,\\ldots,A_n$ 相互独立", 6).isPresent());
+    }
+
+    @Test
     void protectsRepeatedMarkupEvenWhenMoved() {
         for (var part : List.of("$a$", "$$x$$", "[[A]]", "![a](assets/p.png)", "\u0060a\u0060",
                 "~~~java\nint a;\n~~~", "[a](url)", "![x][ref]\n\n[ref]: file.jpg")) {

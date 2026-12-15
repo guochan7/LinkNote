@@ -1,8 +1,6 @@
 package linknote.storage;
 
 import linknote.model.Note;
-import linknote.model.PaperData;
-import linknote.model.PaperSource;
 import org.snakeyaml.engine.v2.api.Dump;
 import org.snakeyaml.engine.v2.api.DumpSettings;
 import org.snakeyaml.engine.v2.api.Load;
@@ -265,17 +263,16 @@ public final class MarkdownNoteRepository {
         String body = "";
         if (paper) {
             fields.put("type", "paper");
-            fields.put("paper", PaperYaml.write(null, null, PaperData.EMPTY));
             body = """
                     # %s
 
                     ## 阅读材料
 
-                    在此粘贴摘要或正文摘录。
+                    ## 研究问题与方法
+
+                    ## 贡献与局限
 
                     ## 阅读笔记
-
-                    在此记录个人理解与问题。
 
                     ## 关联笔记
                     """.formatted(title);
@@ -283,17 +280,14 @@ public final class MarkdownNoteRepository {
         return publishNewNote(checkedDirectory(directory), title, encode(fields, body));
     }
 
-    public Note saveDraftCopy(Note original, String body, PaperData paper) throws IOException {
+    public Note saveDraftCopy(Note original, String body) throws IOException {
         String title = validTitle(original.title().codePointCount(0, original.title().length()) > 116
                 ? original.title().substring(0, original.title().offsetByCodePoints(0, 116)) + "（副本）"
                 : original.title() + "（副本）");
         var fields = original.yaml() != null
                 ? metadata(original.yaml()) : new LinkedHashMap<String, Object>();
         fields.putAll(newNoteFields(UUID.randomUUID(), title));
-        if (paper != null) {
-            fields.put("type", "paper");
-            fields.put("paper", PaperYaml.write(fields.get("paper"), original.paper(), paper));
-        }
+        if (original.isPaper()) fields.put("type", "paper");
         return publishNewNote(checkedDirectory(original.path().getParent()), title, encode(fields, body));
     }
 
@@ -315,7 +309,7 @@ public final class MarkdownNoteRepository {
                 try {
                     Files.move(temporaryFile, path);
                     return new Note(created.id(), created.title(), path, created.yaml(), created.body(),
-                            created.fingerprint(), created.paper());
+                            created.fingerprint(), created.isPaper());
                 } catch (FileAlreadyExistsException ignored) {
                     // Leave existing files intact, including those created by another process.
                 }
@@ -327,37 +321,6 @@ public final class MarkdownNoteRepository {
     }
 
     public Note save(Note original, String rawTitle, String newBody) throws IOException {
-        return save(original, rawTitle, newBody, original.paper());
-    }
-
-    public Note save(Note original, String rawTitle, String newBody, PaperData paper) throws IOException {
-        return save(original, rawTitle, newBody, paper, List.of(), null);
-    }
-
-    public Note savePaperExtraction(Note original, String body, PaperData paper, List<PaperSource> sources)
-            throws IOException {
-        if (!original.isPaper() || sources.isEmpty()) {
-            throw new IOException("请选择需要在当前 Paper 保存的字段。");
-        }
-        return save(original, original.title(), body, paper, List.copyOf(sources), null);
-    }
-
-    public List<PaperSource> paperSources(Note note) throws IOException {
-        return note.isPaper() ? PaperYaml.readSources(metadata(note.yaml()).get("paper")) : List.of();
-    }
-
-    public Note verifyPaperSource(Note original, PaperSource source) throws IOException {
-        if (!original.isPaper()) {
-            throw new IOException("请先打开一篇 Paper。");
-        }
-        return save(original, original.title(), original.body(), original.paper(), List.of(), source);
-    }
-
-    private Note save(Note original, String rawTitle, String newBody, PaperData paper, List<PaperSource> extracted,
-                      PaperSource verification) throws IOException {
-        if (original.isPaper() != (paper != null)) {
-            throw new IOException("保存时不能更改笔记类型。");
-        }
         String title = rawTitle.equals(original.title()) ? rawTitle : validTitle(rawTitle);
         if (Files.notExists(targetNotePath(original.path()), LinkOption.NOFOLLOW_LINKS)) {
             throw new ModifiedNoteException(original.path());
@@ -370,16 +333,6 @@ public final class MarkdownNoteRepository {
         } else {
             var fields = original.yaml() == null ? newNoteFields(original.id(), title) : metadata(original.yaml());
             fields.put("title", title);
-            if (!java.util.Objects.equals(original.paper(), paper) || !extracted.isEmpty() || verification != null) {
-                var paperFields = PaperYaml.write(fields.get("paper"), original.paper(), paper);
-                if (!extracted.isEmpty()) {
-                    PaperYaml.acceptSources(paperFields, extracted);
-                }
-                if (verification != null) {
-                    PaperYaml.verifySource(paperFields, verification);
-                }
-                fields.put("paper", paperFields);
-            }
             if (fields.containsKey("schema_version")) {
                 fields.put("updated_at", OffsetDateTime.now().toString());
             }
@@ -669,7 +622,7 @@ public final class MarkdownNoteRepository {
             }
             id = readId(fields.get("id"));
         }
-        PaperData paper = "paper".equals(fields.get("type")) ? PaperYaml.read(fields.get("paper")) : null;
+        boolean paper = "paper".equals(fields.get("type"));
         return new Note(id, title, path, yaml, contents.substring(header.end()), fingerprint, paper);
     }
 

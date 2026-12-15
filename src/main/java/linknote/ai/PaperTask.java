@@ -7,7 +7,6 @@ import linknote.model.PaperField;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public record PaperTask(String material, Scope scope, List<PaperField> fields) implements AITask<List<PaperTask.Suggestion>> {
     public enum Scope {
@@ -149,17 +148,20 @@ public record PaperTask(String material, Scope scope, List<PaperField> fields) i
         return List.copyOf(values);
     }
 
-    public String mockAnswer() {
-        int end = material.offsetByCodePoints(0, Math.min(100, material.codePointCount(0, material.length())));
-        String excerpt = material.substring(0, end).strip();
-        var output = new JsonMapper().createObjectNode();
-        var mockFields = output.putObject("fields");
-        if (fields.contains(PaperField.METHOD)) {
-            mockFields.putObject("method").put("value", "示例方法（Mock）").put("evidence", excerpt);
+    public static String markdown(List<Suggestion> selected, Scope scope) {
+        var text = new StringBuilder("## 论文摘记（" + scope + "）\n");
+        for (var item : selected) {
+            if (!item.known() || item.field() == PaperField.TITLE) continue;
+            text.append("\n### ").append(item.field().label()).append("\n\n");
+            if (item.value() instanceof List<?> list) {
+                for (var value : list) text.append("- ").append(literal(value)).append('\n');
+            } else text.append(literal(item.value())).append('\n');
+            text.append("\n> 原文依据（待核验） ").append(literal(item.evidence())).append('\n');
         }
-        if (fields.contains(PaperField.QUESTION)) {
-            mockFields.putObject("research_question").put("value", "示例研究问题（Mock）").put("evidence", excerpt);
-        }
-        return output.toString();
+        return text.toString();
+    }
+
+    private static String literal(Object value) {
+        return value.toString().replaceAll("\\s+", " ").replaceAll("([\\\\*\\x60_$<>\\[\\]#!|~])", "\\\\$1");
     }
 }
