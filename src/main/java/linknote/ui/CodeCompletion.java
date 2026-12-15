@@ -13,7 +13,7 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 final class CodeCompletion {
-    record Candidate(String label, int start, int end) { }
+    record Candidate(String label, int start, int end, String insertion, int cursor) { }
 
     record Block(int start, int end, boolean closed, int quoteDepth, Language language) {
         boolean contains(int caret) {
@@ -126,8 +126,20 @@ final class CodeCompletion {
             addMatching(matches, prefix, name);
         }
         var candidates = new ArrayList<Candidate>(matches.size());
+        if (language == Language.JAVA) {
+            if ("sout".startsWith(prefix)) {
+                String out = "System.out.println(";
+                candidates.add(new Candidate("sout · 标准输出", start, caret, out + ");", out.length()));
+            }
+            if ("fori".startsWith(prefix)) {
+                String indent = indentation(text, caret, block);
+                String loop = "for (int i = 0; i < n; i++) {\n" + indent + "    ";
+                candidates.add(new Candidate("fori · 下标循环", start, caret, loop + "\n" + indent + "}", loop.length()));
+            }
+            if ("return".startsWith(prefix) && prefix.length() < 6) matches.add("return");
+        }
         for (String name : matches) {
-            candidates.add(new Candidate(name, start, caret));
+            candidates.add(new Candidate(name, start, caret, name, name.length()));
         }
         return List.copyOf(candidates);
     }

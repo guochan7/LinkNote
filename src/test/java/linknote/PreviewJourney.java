@@ -1,0 +1,128 @@
+package linknote;
+
+import javafx.application.Platform;
+import javafx.scene.control.TextArea;
+import javafx.scene.web.WebView;
+import javafx.stage.Stage;
+import linknote.ai.MockAIClient;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.*;
+import java.util.concurrent.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Opt-in desktop test. Input directory holds four private, UTF-8 test copies. */
+class PreviewJourney {
+    private WebView view;
+    private TextArea editor;
+    private Stage stage;
+
+    private static <T> T fx(Callable<T> action) throws Exception {
+        var job = new FutureTask<T>(action);
+        Platform.runLater(job);
+        return job.get(100,TimeUnit.SECONDS);
+    }
+    private Object js(String script) throws Exception {
+        return fx(() -> view.getEngine().executeScript(script));
+    }
+    private void await(String condition) throws Exception {
+        long end = System.nanoTime()+TimeUnit.SECONDS.toNanos(110);
+        while (System.nanoTime()<end) {
+            if (Boolean.TRUE.equals(js("!!(document.body && ("+condition+"))"))) return;
+            Thread.sleep(90);
+        }
+        fail(condition);
+    }
+    private void capture(Path file) throws Exception {
+        Thread.sleep(320);
+        var pixels=fx(()->view.snapshot(null,null));
+        int w=(int)pixels.getWidth(),h=(int)pixels.getHeight();
+        var out=new java.awt.image.BufferedImage(w,h,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for(int y=0;y<h;y++) for(int x=0;x<w;x++) out.setRGB(x,y,pixels.getPixelReader().getArgb(x,y));
+        javax.imageio.ImageIO.write(out,"png",file.toFile());
+    }
+
+    @Test void realDocuments(@TempDir Path folder) throws Exception {
+        var input=Path.of(System.getProperty("linknote.previewSamples","target/real_preview"));
+        boolean baseline=Boolean.getBoolean("linknote.before");
+        String tag=baseline?"before":"after";
+        Platform.startup(()->Platform.setImplicitExit(false));
+        try {
+            var app=fx(()->{
+                var a=new LinkNoteApp(MockAIClient::new,true, folder.resolve("words.json"));
+                stage=new Stage();
+                stage.setOpacity(0);
+                a.start(stage);
+                return a;
+            });
+            for (String name : java.util.List.of("java","LMTracer","Mycroft","math")) {
+                Path copy=Files.copy(input.resolve(name+".md"),folder.resolve(name+".md"));
+                Files.writeString(copy,"\n\nEND_"+name,StandardOpenOption.APPEND);
+                long start=System.nanoTime();
+                fx(()->{app.openFile(copy);stage.getScene().getRoot().applyCss();stage.getScene().getRoot().layout();view=(WebView)stage.getScene().lookup("#note-preview");
+                    editor=(TextArea)stage.getScene().lookup("#note-editor");return null;});
+                await("document.body.textContent.includes('END_"+name+"')");
+                System.out.println(name+" loadMs="+(System.nanoTime()-start)/1000000+" metrics="+js("""
+                    JSON.stringify([innerWidth,document.body.scrollWidth,document.body.scrollHeight,scrollY,
+                     ...['h1,h2,h3','table','pre','a','.math-display','.math-inline','.katex','.math-error']
+                     .map(sel=>document.querySelectorAll(sel).length)])
+                    """));
+                if (!baseline) {
+                    assertEquals(0,((Number)js("scrollY")).intValue());
+                    assertEquals(true,js("document.documentElement.scrollWidth<=innerWidth"));
+                    if (name.equals("math")) {
+                        System.out.println("unresolved="+js("JSON.stringify(Array.from(document.querySelectorAll('a[data-section]:not([data-resolved])'),a=>a.textContent))"));
+                        assertEquals(614,((Number)js("document.querySelectorAll('.math-display').length")).intValue());
+                        assertEquals(1358,((Number)js("document.querySelectorAll('.math-inline').length")).intValue());
+                        assertEquals(72,((Number)js("document.querySelectorAll('a[data-resolved]').length")).intValue());
+                        js("document.querySelectorAll('a[data-section]')[30].click()");
+                        await("scrollY>3000 && document.querySelectorAll('.katex').length>5");
+                        capture(input.resolve("chapter.png"));
+                        js("window.scrollTo(0,0)");
+                    }
+                }
+                capture(input.resolve(tag+name+".png"));
+                if(name.equals("math") || name.equals("java")){
+                    js("document.querySelector('table').scrollIntoView()");
+                    capture(input.resolve(tag+name+"Table.png"));
+                }
+                js("scrollTo(0,Math.floor(document.body.scrollHeight*0.58))");
+                Thread.sleep(350);
+                int old=((Number)js("scrollY")).intValue();
+                start=System.nanoTime();
+                fx(()->{editor.appendText("\n\nUPDATED");return null;});
+                await("document.body.textContent.includes('UPDATED')");
+                Thread.sleep(250);
+                int now=((Number)js("scrollY")).intValue();
+                System.out.println(name+" updateMs="+(System.nanoTime()-start)/1000000+" scroll="+old+" -> "+now);
+                if (!baseline) assertEquals(old,now,3);
+                if (!baseline) {
+                    js("window.anchor=Array.from(document.querySelectorAll('main>*')).find(el=>el.getBoundingClientRect().top>=0);window.at=anchor.getBoundingClientRect().top");
+                    fx(()->{editor.insertText(0,"上方新增一段\n\n".repeat(8));return null;});
+                    await("document.body.textContent.includes('上方新增')");
+                    Thread.sleep(300);
+                    assertEquals(true, js("anchor.isConnected && Math.abs(anchor.getBoundingClientRect().top-at)<3"));
+                    fx(()->{for(int k=0;k<20;k++) editor.appendText("\n\n连续编辑"+k);return null;});
+                    await("document.body.textContent.includes('连续编辑19')");
+                    assertEquals(true, js("anchor.isConnected && Math.abs(anchor.getBoundingClientRect().top-at)<3"));
+                    if (name.equals("math")) {
+                        js("""
+                            window.typeset=setInterval(()=>{
+                                const list=Array.from(document.querySelectorAll('.pending')).slice(0,50);
+                                if(!list.length)clearInterval(window.typeset);
+                                for(const el of list){el.classList.remove('pending');renderLinkNoteMath(el);}
+                            },40)
+                            """);
+                        await("!document.querySelector('.pending')");
+                        System.out.println("KaTeX rendered="+js("document.querySelectorAll('.katex').length")
+                                +" errors="+js("JSON.stringify(Array.from(document.querySelectorAll('.math-error'),e=>e.textContent.slice(0,48)).slice(0,6))"));
+                        assertEquals(1972,((Number)js("document.querySelectorAll('.katex').length")).intValue());
+                        System.out.println("width="+js("document.documentElement.scrollWidth+' / '+innerWidth"));
+                        assertEquals(true, js("document.documentElement.scrollWidth <= innerWidth"));
+                    }
+                }
+                fx(()->{((javafx.scene.control.Button)stage.getScene().lookup("#save-button")).fire();return null;});
+            }
+        } finally { fx(()->{stage.hide();return null;});Platform.exit(); }
+    }
+}

@@ -77,11 +77,11 @@ class AIProbeTest {
             assertFalse(request.path("stream").booleanValue());
             assertTrue(request.path("messages").path(0).path("content").textValue().contains("Synthetic LinkNote"));
             responseBody.set(json.writeValueAsBytes(Map.of("choices", List.of(Map.of("message",
-                    Map.of("content", "{\"status\":\"ok\",\"insert\":\"^2\"}"))))));
-            var formula = new CompletionTask("\\frac{a", "}{b}", "确认发送的说明", false);
+                    Map.of("content", "{\"status\":\"ok\",\"formula\":\"a^2\"}"))))));
+            var formula = new CompletionTask("a", "确认发送的说明", false);
             try (var formulaService = new AIService(new CompatibleAIClient(endpoint, "test-only-key", "fake-model"),
                     Runnable::run, false)) {
-                assertEquals("^2", formulaService.submit(formula, null).get(10, TimeUnit.SECONDS).value().insertion());
+                assertEquals("a^2", formulaService.submit(formula, null).get(10, TimeUnit.SECONDS).value().formula());
             }
             var messages = json.readTree(requestBody.get()).path("messages");
             assertEquals(2, messages.size());

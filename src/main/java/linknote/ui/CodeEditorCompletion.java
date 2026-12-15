@@ -93,6 +93,13 @@ public final class CodeEditorCompletion {
 
     private void keyPressed(KeyEvent event) {
         request++;
+        if (editor.isEditable() && event.getCode() == KeyCode.SPACE && event.isControlDown()
+                && !event.isShiftDown() && !event.isAltDown() && editor.getSelection().getLength() == 0) {
+            dismiss();
+            showCandidates(editor.getText(), editor.getCaretPosition());
+            if (popup.isShowing()) event.consume();
+            return;
+        }
         if (!editor.isEditable() || event.isShiftDown() || hasShortcutModifier(event)) {
             popup.hide();
             return;
@@ -226,7 +233,8 @@ public final class CodeEditorCompletion {
                 && editor.getCaretPosition() == suggestedCaret && editor.getText().equals(suggestedText);
         dismiss();
         if (current) {
-            editor.replaceText(candidate.start(), candidate.end(), candidate.label());
+            editor.replaceText(candidate.start(), candidate.end(), candidate.insertion());
+            editor.positionCaret(candidate.start() + candidate.cursor());
         }
     }
 }

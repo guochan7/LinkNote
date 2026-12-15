@@ -21,8 +21,7 @@ final class MathSyntax implements InlineParserExtension {
         boolean display = parser.peek(1) == '$';
         int width = display ? 2 : 1;
         int contentStart = start + width;
-        if (contentStart >= input.length() || input.charAt(contentStart) == '$'
-                || (!display && Character.isWhitespace(input.charAt(contentStart)))) {
+        if (contentStart >= input.length() || input.charAt(contentStart) == '$') {
             return false;
         }
         int limit = Math.min(input.length() - width, contentStart + 4096);
@@ -46,11 +45,9 @@ final class MathSyntax implements InlineParserExtension {
                     || (!display && Character.isDigit(input.charAt(after))))) {
                 break;
             }
-            if (!display && Character.isWhitespace(input.charAt(end - 1))) {
-                break;
-            }
             var source = input.subSequence(contentStart, end);
-            if (source.toString().isBlank()) {
+            if (source.toString().isBlank() || !display && source.toString().matches(
+                    "(?s)\\s*\\d+(?:[.,]\\d+)?\\s+\\S[^+*/=^_\\\\-]*")) {
                 return false;
             }
             parser.flushTextNode();

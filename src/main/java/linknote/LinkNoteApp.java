@@ -4,7 +4,7 @@ import javafx.animation.PauseTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
-import javafx.concurrent.Worker;
+import linknote.ui.LivePreview;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -60,14 +60,12 @@ import linknote.storage.NoteRenameService;
 import linknote.storage.NoteShareExporter;
 import linknote.ui.AIPanel;
 import linknote.ui.CodeEditorCompletion;
-import linknote.ui.FormulaSuggestions;
+import linknote.ui.AIProfile;
 import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
 import linknote.ui.NoteGraphView;
 import linknote.ui.PaperEditor;
 import linknote.ui.VaultTree;
-import org.w3c.dom.Element;
-import org.w3c.dom.events.EventTarget;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -99,7 +97,7 @@ public final class LinkNoteApp extends Application {
     private TextField title;
     private TextArea editor;
     private CodeEditorCompletion codeCompletion;
-    private FormulaSuggestions formulaSuggestions;
+    private AIProfile profile;
     private PaperEditor paperEditor;
     private WebView preview;
     private Label folderLabel;
@@ -122,6 +120,7 @@ public final class LinkNoteApp extends Application {
     private TitledPane backlinks;
     private VBox backlinkEntries;
     private PauseTransition previewDelay;
+    private LivePreview livePreview;
     private MarkdownNoteRepository repository;
     private NoteCatalog catalog;
     private LinkIndex linkIndex;
@@ -163,19 +162,16 @@ public final class LinkNoteApp extends Application {
     @Override
     public void start(Stage window) {
         stage = window;
+        profile = new AIProfile(preferMock);
         view = buildView();
         previewDelay = new PauseTransition(Duration.millis(200));
         previewDelay.setOnFinished(event -> refreshPreview());
-        preview.getEngine().getLoadWorker().stateProperty().addListener((property, oldState, state) -> {
-            if (state == Worker.State.SUCCEEDED) {
-                connectPreviewLinks();
-            }
-        });
+        livePreview = new LivePreview(preview.getEngine(), this::followLink);
         editor.textProperty().addListener((property, oldValue, value) -> {
             if (!populating && currentNote != null) {
                 draftChanged();
+                livePreview.invalidate();
                 previewDelay.playFromStart();
-                formulaSuggestions.documentEdited();
             }
         });
         editor.caretPositionProperty().addListener((property, before, after) -> formulaLocationChanged());
@@ -200,7 +196,7 @@ public final class LinkNoteApp extends Application {
         });
         stage.setOnHidden(event -> {
             previewDelay.stop();
-            formulaSuggestions.dismiss();
+            livePreview.close();
             graph.close();
             if (aiPanel != null) {
                 aiPanel.close();
@@ -256,12 +252,12 @@ public final class LinkNoteApp extends Application {
         extractItem.setOnAction(event -> openAI(true));
         sourcesItem = new MenuItem("查看与核验来源");
         sourcesItem.setOnAction(event -> showPaperSources());
-        var completeFormula = new MenuItem("补全当前公式");
+        var completeFormula = new MenuItem("公式补全");
         completeFormula.setOnAction(event -> openFormulaCompletion());
-        var inlineFormula = new MenuItem("就地补全公式");
-        inlineFormula.setAccelerator(new KeyCodeCombination(KeyCode.SLASH, KeyCombination.ALT_DOWN));
-        inlineFormula.setOnAction(event -> triggerFormulaSuggestion());
-        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem, completeFormula, inlineFormula);
+        completeFormula.setAccelerator(new KeyCodeCombination(KeyCode.SLASH, KeyCombination.ALT_DOWN));
+        var writingItem = new MenuItem("智能整理");
+        writingItem.setOnAction(event -> openAI(false, true));
+        aiMenu = new MenuButton("AI", null, readingItem, extractItem, sourcesItem, completeFormula, writingItem);
         aiMenu.setId("ai-menu");
         aiMenu.setDisable(true);
         var insertImage = new MenuItem("插入图片");
@@ -279,9 +275,9 @@ public final class LinkNoteApp extends Application {
         var help = button("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
         var configureCompletion = new MenuItem("自定义补全");
         configureCompletion.setOnAction(event -> codeCompletion.showWordSettings(stage));
-        var configureFormula = new MenuItem("公式补全设置");
-        configureFormula.setOnAction(event -> formulaSuggestions.showSettings(stage));
-        var settings = new MenuButton("设置", null, configureCompletion, configureFormula);
+        var configureAI = new MenuItem("AI 设置");
+        configureAI.setOnAction(event -> profile.edit(stage));
+        var settings = new MenuButton("设置", null, configureCompletion, configureAI);
         settings.setId("settings-menu");
         var toolbar = new HBox(9, brand, spacer, vaultMenu, open, example, create, createPaper, renameButton, graphButton,
                 aiMenu, imageMenu, saveButton, settings, help);
@@ -408,9 +404,6 @@ public final class LinkNoteApp extends Application {
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
         codeCompletion = new CodeEditorCompletion(editor, completionWordFile);
-        formulaSuggestions = new FormulaSuggestions(editor, completionWordFile.resolveSibling("formula_suggestions.settings"),
-                this::captureFormula, this::matchesFormula, this::insertFormula, this::formulaSuggestionStatus,
-                makeMock, preferMock);
         paperEditor = new PaperEditor(this::draftChanged);
         var editorPane = section("Markdown", paperEditor, editor);
         editorPane.setMinWidth(245);
@@ -1026,7 +1019,7 @@ public final class LinkNoteApp extends Application {
     private void displayNote(Note note) {
         previewDelay.stop();
         codeCompletion.dismiss();
-        formulaSuggestions.dismiss();
+
         currentNote = note;
         editRevision++;
         boolean hasNote = note != null;
@@ -1091,16 +1084,8 @@ public final class LinkNoteApp extends Application {
 
     private void formulaLocationChanged() {
         formulaLocationRevision++;
-        formulaSuggestions.positionChanged();
-        notifyAIOfChange();
-    }
 
-    private void formulaSuggestionStatus(String message) {
-        if (message.isEmpty()) {
-            refreshDraftStatus();
-        } else {
-            status.setText(message);
-        }
+        notifyAIOfChange();
     }
 
     private void refreshDraftStatus() {
@@ -1165,7 +1150,7 @@ public final class LinkNoteApp extends Application {
     }
 
     private void finishSave(Note saved, boolean refreshEditor) {
-        formulaSuggestions.dismiss();
+
         currentNote = saved;
         if (refreshEditor) {
             populating = true;
@@ -1202,6 +1187,10 @@ public final class LinkNoteApp extends Application {
     }
 
     private void openAI(boolean paper) {
+        openAI(paper, false);
+    }
+
+    private void openAI(boolean paper, boolean writing) {
         if (folderBlocked || currentNote == null || (paper && !currentNote.isPaper())) {
             return;
         }
@@ -1221,75 +1210,76 @@ public final class LinkNoteApp extends Application {
         if (aiPanel != null) {
             aiPanel.close();
         }
-        formulaSuggestions.dismiss();
+
         aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), text, source, paperDraft),
-                () -> matches(snapshot),
+                () -> matches(snapshot) && (paper || range.getLength() == 0 || range.equals(editor.getSelection())),
+                writing, (value, mock) -> saveAIText(snapshot, value, writing, mock),
                 (selected, scope, append, mock) -> saveExtraction(snapshot, paperDraft, selected, scope, append, mock),
-                makeMock, preferMock, () -> showHelp(paper ? HelpWindow.Topic.PAPER : HelpWindow.Topic.READING));
+                makeMock, profile, () -> showHelp(paper ? HelpWindow.Topic.PAPER : writing ? HelpWindow.Topic.WRITING : HelpWindow.Topic.READING));
         aiPanel.show();
+    }
+
+    private void saveAIText(NoteSnapshot expected, String value, boolean writing, boolean mock) throws IOException {
+        if (!matches(expected)) throw new IOException("笔记已变化，请重新执行。");
+        String body = editor.getText();
+        int start = expected.selectionStart();
+        int end = expected.selectionEnd();
+        boolean selected = start != end;
+        if (selected && (editor.getSelection().getStart() != start || editor.getSelection().getEnd() != end)
+                || !expected.equals(NoteSnapshot.capture(vaultSession, currentNote, editRevision, body,
+                currentNote.isPaper() ? paperEditor.snapshot() : List.of(), start, end))) {
+            throw new IOException("原文或选区已变化，请重新执行。");
+        }
+        String proposed;
+        if (writing) {
+            proposed = selected ? body.substring(0, start) + value + body.substring(end) : value;
+            if (!markdown.preservesMarkup(body, proposed)) {
+                throw new IOException("整理改变了公式、代码、图片或链接。请核对后复制需要的部分。");
+            }
+        } else {
+            proposed = body + "\n\n## AI 阅读总结（" + (mock ? "Mock，" : "") + "待核验）\n\n" + value + "\n";
+        }
+        var draft = paperEditor.isDirty() ? paperEditor.draft() : currentNote.paper();
+        // Commit synchronously on the UI thread. Only publish the new draft after disk success.
+        finishSave(repository.save(currentNote, currentNote.title(), proposed, draft), true);
     }
 
     private void openFormulaCompletion() {
         if (currentNote == null || folderBlocked) {
             return;
         }
-        var target = captureFormula(false);
+        String document = editor.getText();
+        var selection = editor.getSelection();
+        var target = markdown.mathTarget(document, selection.getStart(), selection.getEnd()).orElse(null);
         if (target == null) {
-            showMessage("请将光标放进公式", "在 $...$ 或 $$...$$ 内放置光标，再点击「补全当前公式」。");
+            showMessage("请将光标放进公式", "将光标放在 $...$ 或 $$...$$ 内或紧邻定界符，也可选中单行数学表达式再按 Alt+/。");
             return;
         }
-        var formula = target.formula().range();
-        var input = new AIPanel.FormulaInput(target.document().substring(formula.start(), target.caret()),
-                target.document().substring(target.caret(), formula.end()), formula.display(),
-                (suggestion, mock) -> insertFormula(target, suggestion, mock));
-        formulaSuggestions.dismiss();
-        if (aiPanel != null) {
-            aiPanel.close();
-        }
-        String range = formula.display() ? "独立公式" : "行内公式";
-        aiPanel = new AIPanel(stage, new AIPanel.Context(target.snapshot(), currentNote.title(), "", range, null),
-                () -> matchesFormula(target), input, makeMock, preferMock, () -> showHelp(HelpWindow.Topic.FORMULA));
-        aiPanel.show();
-    }
-
-    private void triggerFormulaSuggestion() {
-        if (aiPanel != null && aiPanel.isShowing()) {
-            aiPanel.close();
-        }
-        formulaSuggestions.trigger();
-    }
-
-    private FormulaSuggestions.Target captureFormula(boolean nearby) {
-        if (currentNote == null || folderBlocked || populating) {
-            return null;
-        }
-        String document = editor.getText();
-        int caret = editor.getCaretPosition();
-        var formula = markdown.formulaContextAt(document, caret, nearby ? 400 : 0);
-        if (formula.isEmpty()) {
-            return null;
-        }
-        var selection = editor.getSelection();
+        long location = formulaLocationRevision;
         var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
                 currentNote.isPaper() ? paperEditor.snapshot() : List.of(), selection.getStart(), selection.getEnd());
-        return new FormulaSuggestions.Target(snapshot, formulaLocationRevision, document, caret, formula.get());
-    }
-
-    private boolean matchesFormula(FormulaSuggestions.Target target) {
-        return matches(target.snapshot()) && target.locationRevision() == formulaLocationRevision;
-    }
-
-    private void insertFormula(FormulaSuggestions.Target target, String suggestion, boolean mock) throws IOException {
-        if (!matchesFormula(target)
-                || markdown.formulaAt(editor.getText(), editor.getCaretPosition()).filter(target.formula().range()::equals).isEmpty()) {
-            throw new IOException("公式目标已变化，请重新发起补全。");
-        }
-        if (!repository.read(currentNote.path()).fingerprint().equals(target.snapshot().diskFingerprint())) {
-            throw new IOException("磁盘上的笔记已修改，请重新打开笔记后再补全。");
-        }
-        editor.insertText(target.caret(), suggestion);
-        editor.requestFocus();
-        status.setText((mock ? "Mock · " : "") + "已插入草稿 · 请手动保存");
+        java.util.function.BooleanSupplier valid = () -> matches(snapshot) && location == formulaLocationRevision;
+        var input = new AIPanel.FormulaInput(target.source(), target.nearby(), target.display(), (latex, mock) -> {
+            if (!valid.getAsBoolean() || !document.equals(editor.getText())
+                    || !repository.read(currentNote.path()).fingerprint().equals(snapshot.diskFingerprint())) {
+                throw new IOException("笔记或磁盘版本已变化，请重新打开后补全。");
+            }
+            String replacement = target.wrapped(latex);
+            String proposed = document.substring(0, target.from()) + replacement + document.substring(target.to());
+            int start = target.from() + (target.display() ? 2 : 1);
+            var expected = new MarkdownPreview.FormulaRange(start, start + latex.length(), target.display());
+            if (markdown.formulaAt(proposed, start).filter(expected::equals).isEmpty()) {
+                throw new IOException("替换后公式边界不明确，请检查相邻字符。");
+            }
+            editor.replaceText(target.from(), target.to(), replacement);
+            editor.requestFocus();
+            status.setText((mock ? "Mock · " : "") + "已替换公式 · 请手动保存");
+        });
+        if (aiPanel != null) aiPanel.close();
+        String range = target.display() ? "独立公式" : "行内公式";
+        aiPanel = new AIPanel(stage, new AIPanel.Context(snapshot, currentNote.title(), "", range, null),
+                valid, input, makeMock, profile, () -> showHelp(HelpWindow.Topic.FORMULA));
+        aiPanel.show();
     }
 
     private void saveExtraction(NoteSnapshot snapshot, PaperData paperDraft, List<PaperTask.Suggestion> selected,
@@ -1480,31 +1470,8 @@ public final class LinkNoteApp extends Application {
 
     private void refreshPreview() {
         previewDelay.stop();
-        String html = currentNote == null ? markdown.render("")
-                : markdown.render(editor.getText(), repository.root(), currentNote.path());
-        preview.getEngine().loadContent(html, "text/html");
-    }
-
-    private void connectPreviewLinks() {
-        var document = preview.getEngine().getDocument();
-        if (document == null) {
-            return;
-        }
-        var anchors = document.getElementsByTagName("a");
-        for (int index = 0; index < anchors.getLength(); index++) {
-            var anchor = (Element) anchors.item(index);
-            String target = anchor.getAttribute("data-linknote-target");
-            ((EventTarget) anchor).addEventListener("click", event -> {
-                event.preventDefault();
-                if (!target.isBlank()) {
-                    Platform.runLater(() -> {
-                        if (document.equals(preview.getEngine().getDocument())) {
-                            followLink(target);
-                        }
-                    });
-                }
-            }, false);
-        }
+        if (currentNote == null) livePreview.show("", null, null);
+        else livePreview.show(editor.getText(), repository.root(), currentNote.path());
     }
 
     private void followLink(String target) {

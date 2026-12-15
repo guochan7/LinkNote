@@ -248,10 +248,12 @@ class DesktopSmokeTest {
             verifyRecoveryAfterProcessExit();
             verifyCustomCompletion();
             verifyAIFlows();
+            verifyWriting();
             verifyFormulaCompletion();
-            verifyInlineFormulaSuggestions();
-            if (Boolean.getBoolean("linknote.liveInlineFormula")) {
-                verifyLiveInlineFormula();
+            verifyWholeFormula();
+            verifyRepeatedFormulaAndConflict();
+            if (Boolean.getBoolean("linknote.liveRevision")) {
+                verifyLiveRevision();
             }
             if (Boolean.getBoolean("linknote.liveFormula")) {
                 verifyLiveFormulaCompletion();
@@ -529,6 +531,16 @@ class DesktopSmokeTest {
         });
         TextArea area = onFx(() -> editor(stage));
         await(() -> onFx(area::isFocused));
+        onFx(() -> {
+            placeCaret(area, "~~~java\n    sout│ // 保留\n~~~");
+            area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", KeyCode.SPACE,
+                    false, true, false, false));
+            assertNotNull(visibleCompletion());
+            press(area, KeyCode.TAB);
+            assertEquals("~~~java\n    System.out.println(); // 保留\n~~~", area.getText());
+            assertEquals(area.getText().indexOf(')'), area.getCaretPosition());
+            return null;
+        });
         completeInEditor(area, "c", "", "dou", " count = 2;", "double", false);
         completeInEditor(area, "cpp", "", "std::co", " << total_count;", "std::cout", false);
         completeInEditor(area, "java", "", "Math.ma", "(1, 3);", "Math.max", false);
@@ -1146,7 +1158,110 @@ class DesktopSmokeTest {
         return request;
     }
 
-    private static final String FORMULA_REPLY = "{\"status\":\"ok\",\"insert\":\"^2\"}";
+    private static final String FORMULA_REPLY = "{\"status\":\"ok\",\"formula\":\"\\\\frac{a^2}{b}\"}";
+
+    private void verifyWriting() throws Exception {
+        var repo = new MarkdownNoteRepository(Files.createDirectory(vault.resolve("整理测试")));
+        var note = repo.create("测试笔记");
+        var destination = repo.create("相关笔记");
+        String part = "公式 $a=b$ 与 [[相关笔记]]";
+        String body = "仅在本机\n\n" + part + "\n\n结束";
+        repo.save(note, note.title(), body);
+        var requests = new LinkedBlockingQueue<AIRequest>();
+        var app = controlledAI(requests);
+        var stage = onFx(() -> launch(app));
+        var panel = onFx(() -> {
+            app.openFile(note.path());
+            stage.getScene().getRoot().applyCss();
+            stage.getScene().getRoot().layout();
+            editor(stage).selectRange(body.indexOf(part), body.indexOf(part) + part.length());
+            var window = openAIPanel(stage, 4);
+            button(window, "#ai-send").fire();
+            return window;
+        });
+        var request = takeRequest(requests);
+        assertTrue(request.prompt().contains(part));
+        assertFalse(request.prompt().contains("仅在本机"));
+        request.answer().complete("## 推导\n\n" + part);
+        await(() -> onFx(() -> renderedText(panel, "#writing-preview", "h2").equals("推导")));
+        onFx(() -> {
+            button(panel, "#ai-adopt").fire();
+            assertTrue(aiStatus(panel).contains("已保存"), aiStatus(panel));
+            assertTrue(button(panel, "#ai-adopt").isDisabled());
+            assertEquals(body.replace(part, "## 推导\n\n" + part), editor(stage).getText());
+            panel.close();
+            app.openFile(destination.path());
+            fireBacklink(stage, "测试笔记");
+            return null;
+        });
+        String saved = repo.read(note.path()).body();
+        assertEquals(body.replace(part, "## 推导\n\n" + part), saved);
+        var summaryPanel = onFx(() -> {
+            editor(stage).positionCaret(0);
+            var window = openAIPanel(stage, 0);
+            button(window, "#ai-test-connection").fire();
+            return window;
+        });
+        var probe = takeRequest(requests);
+        assertEquals("LinkNote connection test. Reply OK.", probe.prompt());
+        probe.answer().complete("OK");
+        await(() -> onFx(() -> aiStatus(summaryPanel).contains("模拟连接成功")));
+        onFx(() -> {
+            var settings = (javafx.scene.control.TitledPane) summaryPanel.getScene().lookup(".titled-pane");
+            var scenario = (ComboBox<?>) settings.getContent().lookup("#ai-scenario");
+            scenario.getSelectionModel().select(1);
+            button(summaryPanel, "#ai-send").fire();
+            return null;
+        });
+        await(() -> onFx(() -> aiStatus(summaryPanel).contains("超时")));
+        assertTrue(requests.isEmpty());
+        onFx(() -> {
+            var settings = (javafx.scene.control.TitledPane) summaryPanel.getScene().lookup(".titled-pane");
+            ((ComboBox<?>) settings.getContent().lookup("#ai-scenario")).getSelectionModel().select(0);
+            button(summaryPanel, "#ai-send").fire();
+            return null;
+        });
+        takeRequest(requests).answer().complete("精简总结");
+        await(() -> onFx(() -> summaryPanel.getScene().lookup("#ai-adopt") != null));
+        onFx(() -> {
+            var append = button(summaryPanel, "#ai-adopt");
+            append.fire();
+            append.fire();
+            assertTrue(aiStatus(summaryPanel).contains("已追加"), aiStatus(summaryPanel));
+            summaryPanel.close();
+            return null;
+        });
+        String appended = repo.read(note.path()).body();
+        assertEquals(saved + "\n\n## AI 阅读总结（Mock，待核验）\n\n精简总结\n", appended);
+        for (String scenario : List.of("markup", "revision", "selection", "disk")) {
+            var view = onFx(() -> {
+                editor(stage).selectRange(0, scenario.equals("selection") ? 3 : 0);
+                var window = openAIPanel(stage, 4);
+                button(window, "#ai-send").fire();
+                return window;
+            });
+            takeRequest(requests).answer().complete(scenario.equals("markup") ? "丢失公式" : "整理\n\n" + saved);
+            await(() -> onFx(() -> view.getScene().lookup("#ai-adopt") != null));
+            onFx(() -> {
+                var area = editor(stage);
+                if (scenario.equals("revision")) {
+                    area.appendText("x");
+                    area.deletePreviousChar();
+                }
+                if (scenario.equals("selection")) area.selectRange(2, 5);
+                if (scenario.equals("disk")) Files.writeString(note.path(), "\n外部编辑", java.nio.file.StandardOpenOption.APPEND);
+                var save = button(view, "#ai-adopt");
+                if (scenario.equals("revision") || scenario.equals("selection")) assertTrue(save.isDisabled());
+                save.fire();
+                if (!save.isDisabled()) assertTrue(aiStatus(view).contains("已保留"), aiStatus(view));
+                assertEquals(appended, area.getText());
+                view.close();
+                return null;
+            });
+            assertEquals(appended + (scenario.equals("disk") ? "\n外部编辑" : ""), repo.read(note.path()).body());
+        }
+        onFx(() -> { stage.close(); return null; });
+    }
 
     private void verifyFormulaCompletion() throws Exception {
         Path directory = Files.createDirectory(vault.resolve("公式补全"));
@@ -1175,8 +1290,7 @@ class DesktopSmokeTest {
         var panel = onFx(() -> {
             editor(stage).positionCaret(caret);
             var dialog = openAIPanel(stage, 3);
-            assertEquals("\\frac{a", textArea(dialog, "#ai-formula-left").getText());
-            assertEquals("}{b}", textArea(dialog, "#ai-formula-right").getText());
+            assertEquals("\\frac{a}{b}", textArea(dialog, "#ai-original").getText());
             assertTrue(textArea(dialog, "#ai-material").getText().isEmpty());
             button(dialog, "#ai-help").fire();
             var help = visibleHelp();
@@ -1201,7 +1315,7 @@ class DesktopSmokeTest {
             assertEquals("\\frac{a^2}{b}", renderedText(panel, "#ai-formula-preview", ".katex annotation"));
             button(panel, "#ai-adopt").fire();
             assertEquals(after, editor(stage).getText());
-            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("已插入草稿"));
+            assertTrue(((Label) stage.getScene().lookup("#save-status")).getText().contains("已替换公式"));
             return null;
         });
         assertEquals(body, repository.read(note.path()).body());
@@ -1240,7 +1354,7 @@ class DesktopSmokeTest {
         }
 
         var invalid = requestFormula(stage, caret);
-        takeRequest(requests).answer().complete("{\"status\":\"ok\",\"insert\":\"{\"}");
+        takeRequest(requests).answer().complete("{\"status\":\"ok\",\"formula\":\"{\"}");
         await(() -> onFx(() -> aiStatus(invalid).contains("无法渲染")));
         onFx(() -> {
             assertTrue(button(invalid, "#ai-adopt").isDisabled());
@@ -1281,124 +1395,106 @@ class DesktopSmokeTest {
         });
     }
 
-    private void verifyInlineFormulaSuggestions() throws Exception {
-        Path directory = Files.createDirectory(vault.resolve("就地公式补全"));
-        Path profile = directory.resolve("设置/completion_words.json");
-        var repository = new MarkdownNoteRepository(directory);
-        var note = repository.create("就地练习");
-        var requests = new LinkedBlockingQueue<AIRequest>();
-        var app = controlledAI(requests, profile);
+    private void verifyWholeFormula() throws Exception {
+        var dir = Files.createDirectory(vault.resolve("整式替换"));
+        var repo = new MarkdownNoteRepository(dir);
+        var note = repo.create("截图复现");
+        var app = new LinkNoteApp(MockAIClient::new, true, testWordFile());
         Stage stage = onFx(() -> {
             var window = launch(app);
             app.openFile(note.path());
-            window.getScene().getRoot().applyCss();
-            window.getScene().getRoot().layout();
-            editor(window).requestFocus();
             return window;
         });
-        TextArea area = onFx(() -> editor(stage));
-        await(() -> onFx(area::isFocused));
-        onFx(() -> {
-            placeCaret(area, "私密段落测试标记。\n\n行内 $a│$ 后半句");
-            type(area, "b");
-            return null;
-        });
-        assertNull(requests.poll(1, TimeUnit.SECONDS), "默认应关闭自动发送");
-
-        onFx(() -> {
-            area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", KeyCode.SLASH,
-                    false, false, true, false));
-            return null;
-        });
-        var first = takeRequest(requests);
-        assertTrue(first.prompt().contains("\"context\":\"\""));
-        assertFalse(first.prompt().contains("私密段落测试标记"));
-        first.answer().complete(FORMULA_REPLY);
-        await(() -> onFx(() -> inlineFragment().equals("^2")));
-        onFx(() -> {
-            press(area, KeyCode.ESCAPE);
-            assertEquals("", inlineFragment());
-            assertTrue(area.getText().contains("$ab$"));
-            ((MenuButton) stage.getScene().lookup("#ai-menu")).getItems().get(4).fire();
-            return null;
-        });
-        await(() -> onFx(() -> inlineFragment().equals("^2")));
-        assertTrue(requests.isEmpty(), "重复片段应使用缓存");
-        onFx(() -> {
-            assertTrue(area.isFocused(), "候选显示时编辑区应保有焦点");
-            type(area, "^");
-            assertTrue(area.getText().contains("$ab^$"), area.getText());
-            return null;
-        });
-        await(() -> onFx(() -> inlineFragment().equals("2")));
-        onFx(() -> {
-            press(area, KeyCode.TAB);
-            assertTrue(area.getText().contains("$ab^2$ 后半句"));
-            assertTrue(requests.isEmpty(), "键入候选前缀时应复用剩余字符");
-            return null;
-        });
-        assertEquals("", repository.read(note.path()).body());
-
-        onFx(() -> {
-            button(stage, "#save-button").fire();
-            return null;
-        });
-        assertTrue(repository.read(note.path()).body().contains("$ab^2$ 后半句"));
-        onFx(() -> {
-            var save = answerDialog("保存设置", dialog -> {
-                ((CheckBox) dialog.lookup("#formula-auto")).setSelected(true);
-                ((CheckBox) dialog.lookup("#formula-nearby")).setSelected(true);
+        String prefix = "~~~c\n#include<stdio.h>\n~~~\n\n";
+        for (String raw : List.of("$ S = 1/2 ab $", "$ S = 1/2 ab", "S = 1/2 ab", "$$ S = 1/2 ab $$")) {
+            var dialog = onFx(() -> {
+                var edit = editor(stage);
+                edit.setText(prefix + raw + "\n\n[[目标]]");
+                if (raw.startsWith("$")) edit.positionCaret(prefix.length() + raw.length());
+                else edit.selectRange(prefix.length(), prefix.length() + raw.length());
+                var window = openAIPanel(stage, 3);
+                button(window, "#ai-send").fire();
+                return window;
             });
-            ((MenuButton) stage.getScene().lookup("#settings-menu")).getItems().get(1).fire();
-            save.join();
-            area.requestFocus();
-            placeCaret(area, "无关小节测试标记。\n\n## 三角形\n\n斜边记为 c，所以 $a^2+b│$。");
-            type(area, "^");
-            type(area, "2");
-            type(area, "=");
-            return null;
+            await(() -> onFx(() -> button(dialog, "#ai-adopt") != null && !button(dialog, "#ai-adopt").isDisabled()));
+            onFx(() -> {
+                String d = raw.startsWith("$$") ? "$$" : "$";
+                button(dialog, "#ai-adopt").fire();
+                assertEquals(prefix + d + "S=\\frac{1}{2}ab" + d + "\n\n[[目标]]", editor(stage).getText());
+                editor(stage).undo();
+                assertEquals(prefix + raw + "\n\n[[目标]]", editor(stage).getText());
+                editor(stage).redo();
+                button(stage, "#save-button").fire();
+                return null;
+            });
+            assertTrue(repo.read(note.path()).body().contains("S=\\frac{1}{2}ab"));
+        }
+        onFx(() -> { stage.close(); return null; });
+    }
+
+    private void verifyRepeatedFormulaAndConflict() throws Exception {
+        var folder = Files.createDirectory(vault.resolve("repeated"));
+        var repo = new MarkdownNoteRepository(folder);
+        var note = repo.create("连续写作");
+        var queue = new LinkedBlockingQueue<AIRequest>();
+        var app = controlledAI(queue, testWordFile());
+        Stage stage = onFx(() -> {
+            var window = launch(app);
+            app.openFile(note.path());
+            return window;
         });
-        assertNull(requests.poll(400, TimeUnit.MILLISECONDS), "停顿时间未到，不应请求");
-        var automatic = takeRequest(requests);
-        assertTrue(automatic.prompt().contains("斜边记为 c"));
-        assertFalse(automatic.prompt().contains("无关小节测试标记"));
-        automatic.answer().complete("{\"status\":\"ok\",\"insert\":\"c^2\"}");
-        await(() -> onFx(() -> inlineFragment().equals("c^2")));
-        assertTrue(requests.isEmpty(), "连续输入只触发一次请求");
-        onFx(() -> {
-            int before = area.getCaretPosition();
-            area.positionCaret(0);
-            area.positionCaret(before);
-            assertEquals("", inlineFragment());
-            press(area, KeyCode.TAB);
-            assertFalse(area.getText().contains("=c^2"));
-            area.setText("完成后的笔记。");
-            button(stage, "#save-button").fire();
-            stage.close();
-            return null;
-        });
-        assertEquals("automatic-nearby\n", Files.readString(profile.resolveSibling("formula_suggestions.settings")));
-        assertEquals("完成后的笔记。", repository.read(note.path()).body());
+        var json = new com.fasterxml.jackson.databind.json.JsonMapper();
+        for (int i=0; i<=10; i++) {
+            String condition = "已知三角形夹角 C，变量 a、b。";
+            String raw = "## 面积\n\n" + condition + "\n$u$，$ S_" + i + " = $，$v$。\n\n## 其他\nNO_SEND";
+            String latex = "S_" + i + "=\\frac{ab\\sin C}{2}";
+            boolean useContext = i%2==1;
+            var panel = onFx(() -> {
+                editor(stage).setText(raw);
+                editor(stage).positionCaret(raw.indexOf(" = "));
+                var dialog = openAIPanel(stage,3);
+                var nearby = (CheckBox) dialog.getScene().lookup("#ai-nearby");
+                assertNotNull(nearby);
+                assertFalse(nearby.isSelected());
+                if (useContext) nearby.fire();
+                button(dialog,"#ai-send").fire();
+                button(dialog,"#ai-send").fire();
+                return dialog;
+            });
+            var request = takeRequest(queue);
+            assertTrue(queue.isEmpty());
+            var input = json.readTree(request.prompt().substring(request.prompt().lastIndexOf("\n\n") < 0 ? 0 : request.prompt().lastIndexOf("\n\n")+2));
+            assertEquals(useContext, input.path("context").asText().contains(condition));
+            assertFalse(request.prompt().contains("NO_SEND"));
+            request.answer().complete(json.writeValueAsString(java.util.Map.of("status","ok","formula",latex)));
+            await(() -> onFx(() -> button(panel,"#ai-adopt")!=null && !button(panel,"#ai-adopt").isDisabled()));
+            boolean conflict = i==10;
+            if (conflict) Files.writeString(note.path(), "\nEXTERNAL", java.nio.file.StandardOpenOption.APPEND);
+            String expected = raw.replace("$ S_" + i + " = $", "$"+latex+"$");
+            onFx(() -> {
+                button(panel,"#ai-adopt").fire();
+                if (conflict) {
+                    assertTrue(aiStatus(panel).contains("磁盘"));
+                    assertEquals(raw,editor(stage).getText());
+                    panel.close();
+                } else {
+                    assertEquals(expected,editor(stage).getText());
+                    button(stage,"#save-button").fire();
+                }
+                return null;
+            });
+            if (conflict) assertTrue(Files.readString(note.path()).endsWith("EXTERNAL"));
+            else assertEquals(expected,repo.read(note.path()).body());
+        }
+        onFx(() -> { stage.hide(); return null; });
     }
 
-    private static String inlineFragment() {
-        return inlineFormulaLabel("#inline-formula-fragment");
-    }
-
-    private static String inlineFormulaLabel(String selector) {
-        return Window.getWindows().stream().filter(Window::isShowing).map(Window::getScene)
-                .filter(java.util.Objects::nonNull).map(scene -> scene.lookup(selector))
-                .filter(Label.class::isInstance).map(node -> ((Label) node).getText()).findFirst().orElse("");
-    }
-
-    private void verifyLiveInlineFormula() throws Exception {
-        Path directory = Files.createDirectory(vault.resolve("合成就地公式"));
-        Path profile = Files.createDirectory(directory.resolve("settings")).resolve("completion_words.json");
-        Files.writeString(profile.resolveSibling("formula_suggestions.settings"), "automatic-nearby\n");
-        var repository = new MarkdownNoteRepository(directory);
-        var note = repository.create("公式上下文");
-        String initial = "## 勾股关系\n\n直角三角形的斜边记为 c，所以 $a^2+b^2$。";
-        repository.save(note, note.title(), initial);
+    private void verifyLiveRevision() throws Exception {
+        var folder = Files.createDirectory(vault.resolve("合成验收"));
+        var repo = new MarkdownNoteRepository(folder);
+        var note = repo.create("力学");
+        var paper = repo.createPaper("虚构样本");
+        var profile = Files.createDirectory(folder.resolve("settings")).resolve("completion_words.json");
         var app = new LinkNoteApp(MockAIClient::new, false, profile);
         Stage stage = onFx(() -> {
             var window = launch(app);
@@ -1409,26 +1505,62 @@ class DesktopSmokeTest {
             return window;
         });
         var area = onFx(() -> editor(stage));
-        await(() -> onFx(area::isFocused));
-        onFx(() -> {
-            area.positionCaret(initial.lastIndexOf('$'));
-            type(area, "=");
-            return null;
-        });
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
-        while (System.nanoTime() < deadline && onFx(() -> inlineFragment().isEmpty())) {
-            Thread.sleep(80);
+        liveFormula(stage, "## 动能\n物体质量为 m，速度为 v。\n$E_k =│", "动能公式，请用 E_k=\\frac{1}{2}mv^2", "E_k=\\frac{1}{2}mv^2");
+        for (int action : List.of(4, 0, 1)) {
+            var panel = onFx(() -> {
+                if (action == 4) {
+                    area.appendText("\n\n固定质量，速度加倍，动能变成原来的四倍。参考 [[力学]]。");
+                    area.positionCaret(0);
+                }
+                if (action == 1) app.openFile(paper.path());
+                var dialog = openAIPanel(stage, action);
+                assertTrue(dialog.getScene().lookup("#ai-test-connection") == null);
+                if (action == 1) {
+                    for (String field : List.of("research_question", "contributions")) {
+                        ((CheckBox) dialog.getScene().lookup("#ai-field-" + field)).setSelected(false);
+                    }
+                    rawMaterial(dialog).setText("本研究采用分层采样。研究局限是样本量小。");
+                }
+                button(dialog, "#ai-send").fire();
+                return dialog;
+            });
+            waitForLive(() -> !aiStatus(panel).contains("等待模型"));
+            onFx(() -> {
+                var save = button(panel, "#ai-adopt");
+                assertNotNull(save, aiStatus(panel));
+                if (action == 1) {
+                    var method = (CheckBox) panel.getScene().lookup("#ai-take-method");
+                    assertFalse(method.isDisabled(), "合成摘要中的方法没有通过证据校验");
+                    method.fire();
+                    var limitations = (CheckBox) panel.getScene().lookup("#ai-take-limitations");
+                    assertFalse(limitations.isDisabled(), "局限缺乏原文依据");
+                    limitations.fire();
+                }
+                assertFalse(save.isDisabled(), aiStatus(panel));
+                save.fire();
+                assertTrue(aiStatus(panel).contains("已保存") || aiStatus(panel).contains("已追加并保存"), aiStatus(panel));
+                panel.close();
+                return null;
+            });
+            String body = repo.read(note.path()).body();
+            assertTrue(body.contains("[[力学]]") && body.contains("四倍"));
+            if (action == 0) assertTrue(body.contains("AI 阅读总结"));
+            if (action == 1) {
+                String method = repo.read(paper.path()).paper().method();
+                assertNotNull(method);
+                assertTrue(method.contains("分层"));
+                assertFalse(repo.read(paper.path()).paper().limitations().isEmpty());
+                assertEquals(2, repo.paperSources(repo.read(paper.path())).size());
+                assertFalse(repo.paperSources(repo.read(paper.path())).getFirst().verified());
+            }
+            System.out.println("Live validation passed, menu " + action);
         }
-        onFx(() -> {
-            assertEquals("c^2", inlineFragment().replace("^{2}", "^2").strip());
-            assertEquals("Tab 采纳 · Esc 关闭", inlineFormulaLabel("#inline-formula-mode"));
-            press(area, KeyCode.TAB);
-            assertTrue(area.getText().replace("^{2}", "^2").contains("=c^2$"));
-            button(stage, "#save-button").fire();
-            stage.close();
-            return null;
-        });
-        assertTrue(repository.read(note.path()).body().replace("^{2}", "^2").contains("=c^2$"));
+        onFx(() -> { stage.close(); return null; });
+    }
+
+    private static void waitForLive(Callable<Boolean> condition) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+        while (System.nanoTime() < deadline && !onFx(condition)) Thread.sleep(80);
     }
 
     private void verifyLiveFormulaCompletion() throws Exception {
@@ -1445,6 +1577,7 @@ class DesktopSmokeTest {
         });
         String inline = "行内 $\\frac{a│}{b}$，分子为 a 的平方。";
         String display = "\n\n$$\nx^2+y^2=│\n$$\n";
+        liveFormula(stage, "$\\int_1^e \\frac{1}{x}\\,dx=│$", "定积分", "\\int_1^e\\frac{1}{x}\\,dx=1");
         liveFormula(stage, inline, "分子用 a 的平方，分母 b 保持不变。", "\\frac{a^2}{b}");
         String firstSaved = repository.read(note.path()).body();
         liveFormula(stage, firstSaved + display, "勾股定理，斜边用 z 表示。", "x^2+y^2=z^2");
@@ -1472,7 +1605,7 @@ class DesktopSmokeTest {
         var panel = onFx(() -> {
             placeCaret(editor(stage), marked);
             var dialog = openAIPanel(stage, 3);
-            assertEquals("真实 API", ((ComboBox<?>) dialog.getScene().lookup("#ai-mode")).getValue());
+            assertTrue(dialog.getScene().lookup("#ai-test-connection") == null);
             textArea(dialog, "#ai-material").setText(context);
             button(dialog, "#ai-send").fire();
             return dialog;
@@ -1487,7 +1620,8 @@ class DesktopSmokeTest {
             assertFalse(button(panel, "#ai-adopt").isDisabled(), aiStatus(panel));
             String combined = textArea(panel, "#ai-formula-source").getText().replaceAll("\\s+", "")
                     .replace("^{2}", "^2");
-            assertEquals(expected, combined);
+            if (expected.startsWith("\\int")) assertTrue(combined.endsWith("=1"), combined);
+            else assertEquals(expected, combined);
             button(panel, "#ai-adopt").fire();
             button(stage, "#save-button").fire();
             return null;

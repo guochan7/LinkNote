@@ -18,7 +18,7 @@ final class KaTeXAssets {
     private static final String STYLE = FONT_FACE.matcher(RAW_CSS).replaceAll("");
     private static final String SCRIPT = readText("katex.min.js").replaceFirst("(?m)^//# sourceMappingURL=.*$", "")
             + "\n" + fontRegistration() + """
-            for (const formula of document.querySelectorAll(".math-inline, .math-display")) {
+            function renderLinkNoteMath(formula) {
                 const source = formula.textContent;
                 const display = formula.classList.contains("math-display");
                 try {
@@ -31,6 +31,9 @@ final class KaTeXAssets {
                     formula.classList.add("math-error");
                     formula.title = "无法渲染此公式";
                 }
+            }
+            for (const formula of document.querySelectorAll(".math-inline, .math-display")) {
+                renderLinkNoteMath(formula);
             }
             """;
     private static final String SCRIPT_HASH = hash(SCRIPT);

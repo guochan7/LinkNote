@@ -18,8 +18,12 @@ class CodeCompletionTest {
         assertTrue(labels("~~~javascript\nle|\n~~~").contains("let"));
         assertTrue(labels("~~~py\nflo|\n~~~").contains("float"));
         assertTrue(labels("~~~python\nstd::co|\n~~~").isEmpty());
-        assertTrue(labels("~~~java\nsout|\n~~~").isEmpty());
-        assertTrue(labels("~~~java\nret|\n~~~").isEmpty());
+        assertTrue(labels("~~~java\nsout|\n~~~").contains("sout · 标准输出"));
+        assertTrue(labels("~~~java\nret|\n~~~").contains("return"));
+        assertTrue(labels("~~~java\n// sout|\n~~~").isEmpty());
+        assertTrue(labels("~~~py\nsout|\n~~~").isEmpty());
+        var loop = new CodeCompletion(CompletionWords::defaultWords).suggest("~~~java\n  fori", 14).getFirst();
+        assertEquals("for (int i = 0; i < n; i++) {\n      \n  }", loop.insertion());
     }
 
     @Test

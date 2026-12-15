@@ -16,7 +16,7 @@ import java.util.concurrent.CompletableFuture;
 
 public final class CompatibleAIClient implements AIClient {
     private static final int MAX_RESPONSE = 512 * 1024;
-    private static final Duration DEADLINE = Duration.ofSeconds(25);
+    private final Duration deadline;
     private static final JsonMapper JSON = new JsonMapper();
     private final HttpClient http;
     private final URI endpoint;
@@ -24,6 +24,12 @@ public final class CompatibleAIClient implements AIClient {
     private final String model;
 
     public CompatibleAIClient(URI endpoint, String key, String model) {
+        this(endpoint, key, model, 25);
+    }
+
+    public CompatibleAIClient(URI endpoint, String key, String model, int seconds) {
+        if (seconds < 5 || seconds > 120) throw new IllegalArgumentException("超时须在 5 到 120 秒之间。");
+        deadline = Duration.ofSeconds(seconds);
         String host = endpoint.getHost();
         boolean loopback = List.of("localhost", "127.0.0.1", "[::1]").contains(host == null ? "" : host);
         if (host == null || endpoint.getUserInfo() != null || endpoint.getQuery() != null || endpoint.getFragment() != null
@@ -59,7 +65,7 @@ public final class CompatibleAIClient implements AIClient {
         } catch (JsonProcessingException problem) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("无法编码 AI 请求。"));
         }
-        var request = HttpRequest.newBuilder(endpoint).timeout(DEADLINE)
+        var request = HttpRequest.newBuilder(endpoint).timeout(deadline)
                 .header("Authorization", "Bearer " + key)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -84,6 +90,9 @@ public final class CompatibleAIClient implements AIClient {
         int status = response.statusCode();
         if (status == 401 || status == 403) {
             throw new IllegalStateException("AI 服务拒绝认证或模型访问（HTTP " + status + "）。");
+        }
+        if (status == 402) {
+            throw new IllegalStateException("AI 服务额度不足（HTTP 402）。");
         }
         if (status == 429) {
             throw new IllegalStateException("AI 服务限流或额度不足（HTTP 429）。");

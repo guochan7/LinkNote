@@ -17,6 +17,7 @@ public final class HelpWindow extends Stage {
         RENAME("重命名与恢复", "rename"),
         IMAGES("图片与单篇分享", "image_sharing"),
         READING("AI 总结", "reading"),
+        WRITING("AI 智能整理", "writing"),
         PAPER("Paper 与论文提取", "paper"),
         FORMULA("AI 公式补全", "formula_completion");
 

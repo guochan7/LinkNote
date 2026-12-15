@@ -14,8 +14,14 @@ public final class AIService implements AutoCloseable {
     private final AIClient client;
     private final Executor executor;
     private final boolean mock;
+    private final int timeoutSeconds;
 
     public AIService(AIClient client, Executor executor, boolean mock) {
+        this(client, executor, mock, 30);
+    }
+
+    public AIService(AIClient client, Executor executor, boolean mock, int timeoutSeconds) {
+        this.timeoutSeconds = timeoutSeconds;
         this.client = client;
         this.executor = executor;
         this.mock = mock;
@@ -25,7 +31,7 @@ public final class AIService implements AutoCloseable {
         UUID taskId = UUID.randomUUID();
         var reply = client.complete(task.instructions(), task.prompt(), task.maxTokens());
         var result = reply.thenApplyAsync(answer -> new Result<>(taskId, snapshot, mock, task.parse(answer)), executor)
-                .orTimeout(30, TimeUnit.SECONDS);
+                .orTimeout(timeoutSeconds, TimeUnit.SECONDS);
         result.whenComplete((value, failure) -> {
             if (failure != null && !reply.isDone()) {
                 reply.cancel(true);

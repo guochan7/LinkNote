@@ -15,6 +15,32 @@ class MarkdownPreviewTest {
     private final MarkdownPreview preview = new MarkdownPreview();
 
     @Test
+    void protectsRepeatedMarkupEvenWhenMoved() {
+        for (var part : List.of("$a$", "$$x$$", "[[A]]", "![a](assets/p.png)", "\u0060a\u0060",
+                "~~~java\nint a;\n~~~", "[a](url)", "![x][ref]\n\n[ref]: file.jpg")) {
+            assertTrue(preview.preservesMarkup("标题\n\n" + part, part + "\n\n标题"), part);
+            assertFalse(preview.preservesMarkup(part, "段落"), part);
+            assertFalse(preview.preservesMarkup(part, part + "\n\n" + part), part);
+        }
+    }
+
+    @Test
+    void locatesDraftOnlyForCompletionAndKeepsDefinitionsInSection() {
+        String body = "# 旧\n质量无关\n\n## 动能\n设质量 m，速度 v。\n$E_k =";
+        var found = preview.formulaContextAt(body, body.length(), 400).orElseThrow();
+        assertTrue(found.nearby().contains("质量 m"));
+        assertFalse(found.nearby().contains("无关"));
+        assertEquals("", preview.formulaContextAt(body, body.length(), 0).orElseThrow().nearby());
+        assertTrue(preview.formulaAt(body, body.length()).isEmpty());
+        String multi = "$$\nx^2+\ny^2=";
+        assertTrue(preview.formulaContextAt(multi, multi.length(), 0).orElseThrow().range().display());
+        for (String invalid : List.of("~~~java\n$x=", "    $x=", "\\$x=", "价格 $100", "$100 for lunch", "$some text", "\u0060$x=", "$$$x=", "$x\n文本", "$x$后文", "单价 $ 5")) {
+            assertTrue(preview.formulaContextAt(invalid, invalid.length(), 400).isEmpty(), invalid);
+        }
+        assertTrue(preview.formulaContextAt("\u0060$x=\u0060", 4, 0).isEmpty());
+    }
+
+    @Test
     void locatesOnlyRealFormulaSourceRangesIncludingMultilineDisplay() {
         String source = "前文 $x^2+y^2=$ 后文\n\n$$\n\\frac{a}{b}\n$$\n\n"
                 + "\u0060$ignored_inline$\u0060\n\n~~~md\n$ignored_block$\n~~~\n\n未闭合 $open";
@@ -176,5 +202,45 @@ class MarkdownPreviewTest {
                 """;
 
         assertEquals(List.of("正文链接", "表格链接"), preview.wikiTargets(markdown));
+    }
+
+    @Test void wholeExpressionSelectionAndBoundaries() {
+        for (String raw : List.of("$S=$", "$ S=$", "$S= $", "$ S = $", "$$ S = $$", "$$\na=b\n$$", "$ S =", "$x^")) {
+            for (int i=0; i<=raw.length(); i++) {
+                var target = preview.mathTarget(raw, i, i).orElseThrow(() -> new AssertionError(raw));
+                assertEquals(0, target.from());
+                assertEquals(raw.length(), target.to());
+            }
+        }
+        for (String text : List.of("~~~c\n$x$\n~~~", "\u0060$x$\u0060", "价格 $12.50", "价格 $10 和 $20", "\\$x",
+                "    v=x", "[[x]]", "[x](abc)")) {
+            int i = Math.max(0, text.indexOf('x'));
+            assertTrue(preview.mathTarget(text, i, i).isEmpty(), text);
+            if (i > 0) assertTrue(preview.mathTarget(text, i, i + 1).isEmpty(), text);
+        }
+        assertTrue(preview.mathTarget("$a$ 和 $b$", 1, 8).isEmpty());
+        assertEquals("x+y", preview.mathTarget("选择 x+y。", 3, 6).orElseThrow().source());
+    }
+
+    @Test void multilineOperatorsKeepOffsetsAndCode() {
+        String expr = "\\boxed{\nP(A)\n=\na\n-\nb\n}";
+        String doc = "概述\n\n$$\n" + expr + "\n$$\n\n[[目标]]";
+        var target = preview.mathTarget(doc,doc.indexOf("P(A)"),doc.indexOf("P(A)")).orElseThrow();
+        assertEquals(expr,target.source().strip());
+        assertEquals("$$\n"+expr+"\n$$",doc.substring(target.from(),target.to()));
+        assertEquals(List.of("目标"),preview.wikiTargets(doc));
+        assertTrue(preview.render("标题\n===\n\n"+doc).contains("<h1>标题</h1>"));
+        String mixed = "~~~text\n"+doc+"\n~~~\n\n"+doc;
+        assertTrue(preview.render(mixed).contains("\n=\n"));
+        assertEquals(expr,preview.mathTarget(mixed,mixed.lastIndexOf("P(A)"),mixed.lastIndexOf("P(A)"))
+                .orElseThrow().source().strip());
+    }
+
+    @Test void onlyInternalSectionsAreClickable() {
+        String html = preview.render("[跳转](#中文标题) [站点](https://example.com) [危险](javascript:alert)");
+        assertTrue(html.contains("data-section=\"中文标题\""));
+        assertFalse(html.contains("href=\"https:"));
+        assertFalse(html.contains("href=\"javascript:"));
+        assertFalse(preview.renderReadOnly("[标题](#a)").contains("data-section=\"a\""));
     }
 }
