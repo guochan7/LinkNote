@@ -26,6 +26,13 @@
         };
     }
 
+    // Keep the reading block in view when a wider pane reflows earlier paragraphs.
+    let readingPosition;
+    window.addEventListener("scroll", () => { readingPosition = bookmark(); });
+    window.addEventListener("resize", () => {
+        if (readingPosition) readingPosition();
+    });
+
     function render(nodes) {
         const restore = bookmark();
         for (const el of nodes) {
@@ -96,7 +103,10 @@
             if (lazy) el.classList.add("pending");
             else renderLinkNoteMath(el);
         }
-        if (reset && observer) observer.disconnect();
+        if (reset) {
+            readingPosition = null;
+            if (observer) observer.disconnect();
+        }
         for (let n = keys.length-first-suffix; n > 0; n--) {
             const removed = article.children[first];
             if (!reset && observer) {

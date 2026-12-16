@@ -78,8 +78,8 @@ class DesktopSmokeTest {
                 assertTrue(button(stage, "#save-button").isDisabled());
                 assertTrue(command(stage, "#graph-button").isDisable());
                 command(stage, "#example-button").fire();
-                assertEquals("矩阵分块", title(stage).getText());
-                search(stage).setText("缓存");
+                assertEquals("贝叶斯公式", title(stage).getText());
+                search(stage).setText("概率");
                 return null;
             });
             onFx(() -> {
@@ -93,7 +93,7 @@ class DesktopSmokeTest {
                 return null;
             });
             onFx(() -> {
-                var dialogAnswer = answerDialog("确定", dialog -> {
+                var dialogAnswer = answerDialog("新建", dialog -> {
                     dialog.lookup(".text-field").requestFocus();
                     ((TextField) dialog.lookup(".text-field")).setText("演示笔记");
                 });
@@ -240,6 +240,7 @@ class DesktopSmokeTest {
             verifyPaperAndPortableImage();
             verifyImageSharing();
             verifyEditorCodeCompletion();
+            verifyDailyEditing();
             verifyVaultManagementAndSaveRecovery();
             verifyMarkdownImport();
             verifyRecoveryAfterProcessExit();
@@ -286,11 +287,11 @@ class DesktopSmokeTest {
             app.openVault(root);
             var tree = (VaultTree) window.getScene().lookup("#vault-tree");
             assertEquals(List.of("来源"), tree.getRoot().getChildren().stream().map(item -> item.getValue().toString()).toList());
-            var folder = answerDialog("确定", dialog -> ((TextField) dialog.lookup(".text-field")).setText("资料"));
+            var folder = answerDialog("新建", dialog -> ((TextField) dialog.lookup(".text-field")).setText("资料"));
             vaultAction(window, "新建文件夹");
             folder.join();
             assertEquals(root.resolve("资料"), tree.getSelectionModel().getSelectedItem().getValue().path());
-            var name = answerDialog("确定", dialog -> ((TextField) dialog.lookup(".text-field")).setText("目标"));
+            var name = answerDialog("新建", dialog -> ((TextField) dialog.lookup(".text-field")).setText("目标"));
             command(window, "#new-paper-button").fire();
             name.join();
             assertEquals("目标", title(window).getText());
@@ -325,7 +326,7 @@ class DesktopSmokeTest {
         assertEquals(original.id(), repository.read(renamed).id());
         assertEquals("[[./资料/project]]", repository.read(source.path()).body());
         onFx(() -> {
-            var remove = answerDialog("移入恢复区", dialog -> assertTrue(dialog.getContentText().contains("来源.md")));
+            var remove = answerDialog("移入恢复区", dialog -> assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains("来源.md")));
             vaultAction(stage, "删除当前笔记");
             remove.join();
             command(stage, "#graph-button").fire();
@@ -336,7 +337,7 @@ class DesktopSmokeTest {
         assertFalse(Files.exists(renamed));
         assertFalse(repository.scan().ids().contains(original.id()));
         onFx(() -> {
-            var restore = answerDialog("确定", dialog -> assertEquals("选择要恢复到原位置的笔记", dialog.getHeaderText()));
+            var restore = answerDialog("恢复", dialog -> assertEquals("选择要恢复到原位置的笔记", dialog.getHeaderText()));
             vaultAction(stage, "恢复已删除笔记");
             restore.join();
             assertEquals("项目资料", title(stage).getText());
@@ -436,8 +437,8 @@ class DesktopSmokeTest {
         onFx(() -> {
             var warning = answerDialog("确定", dialog -> {
                 assertEquals("无法导入 Markdown", dialog.getHeaderText());
-                assertTrue(dialog.getContentText().contains("冲突.md"));
-                assertTrue(dialog.getContentText().contains("id"));
+                assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains("冲突.md"));
+                assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains("id"));
             });
             app.importMarkdown(conflict);
             warning.join();
@@ -514,7 +515,82 @@ class DesktopSmokeTest {
 
     private static javafx.scene.control.MenuItem vaultMenuItem(Stage stage, String caption) {
         return ((MenuButton) stage.getScene().lookup("#vault-menu")).getItems().stream()
-                .filter(item -> item.getText().equals(caption)).findFirst().orElseThrow();
+                .flatMap(item -> item instanceof javafx.scene.control.Menu menu
+                        ? menu.getItems().stream() : java.util.stream.Stream.of(item))
+                .filter(item -> caption.equals(item.getText())).findFirst().orElseThrow();
+    }
+
+    private void verifyDailyEditing() throws Exception {
+        var directory = Files.createDirectory(vault.resolve("日常编辑"));
+        var note = new MarkdownNoteRepository(directory).create("概率");
+        var app = testApp();
+        onFx(() -> {
+            var stage = launch(app);
+            app.openFile(note.path());
+            var scene = stage.getScene();
+            var text = editor(stage);
+            assertEquals(List.of("文件", "编辑", "格式", "插入", "视图", "AI", "帮助"),
+                    ((javafx.scene.layout.HBox) scene.lookup(".toolbar")).getChildren().stream()
+                            .map(node -> ((MenuButton) node).getText()).toList());
+            var dialog = answerDialog("取消", pane -> {
+                var field = (TextField) pane.lookup(".text-field");
+                var create = pane.lookupButton(pane.getButtonTypes().getLast());
+                assertNull(pane.getGraphic());
+                assertTrue(create.isDisabled());
+                field.setText("概率");
+                assertTrue(create.isDisabled());
+                field.setText("条件概率");
+                assertFalse(create.isDisabled());
+            });
+            command(stage, "#new-button").fire();
+            dialog.join();
+            assertEquals(1, new MarkdownNoteRepository(directory).scan().notes().size());
+            String body = "概率\n事件\n概率";
+            text.setText(body);
+            text.selectRange(0, 6);
+            command(stage, "#numbers").fire();
+            assertEquals("1. 概率\n2. 事件\n概率", text.getText());
+            text.undo();
+            assertEquals(body, text.getText());
+            text.selectRange(3, 5);
+            scene.getAccelerators().get(javafx.scene.input.KeyCombination.keyCombination("Shortcut+B")).run();
+            assertEquals("概率\n**事件**\n概率", text.getText());
+            text.undo();
+            text.positionCaret(0);
+            command(stage, "#inline-math").fire();
+            assertEquals(1, text.getCaretPosition());
+            text.undo();
+            text.positionCaret(0);
+            command(stage, "#find").fire();
+            var query = (TextField) scene.lookup("#find-query");
+            query.setText("概率");
+            for (int start : List.of(0, 6, 0)) {
+                query.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ENTER, false, false, false, false));
+                assertEquals(start, text.getSelection().getStart());
+                assertEquals("概率", text.getSelectedText());
+            }
+            query.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ESCAPE, false, false, false, false));
+            assertFalse(query.getParent().isVisible());
+            for (String id : List.of("preview-only", "editor-only", "dual")) {
+                command(stage, "#" + id).fire();
+                assertEquals(!id.equals("preview-only"), scene.lookup("#note-editor") != null);
+                assertEquals(!id.equals("editor-only"), scene.lookup("#note-preview") != null);
+            }
+            for (boolean esc : List.of(false, true)) {
+                command(stage, "#graph-button").fire();
+                var back = button(stage, "#graph-back");
+                assertTrue(back.isVisible());
+                if (esc) back.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ESCAPE, false, false, false, false));
+                else back.fire();
+                assertSame(text, editor(stage));
+                assertEquals(body, text.getText());
+                assertEquals("概率", text.getSelectedText());
+            }
+            button(stage, "#save-button").fire();
+            stage.close();
+            return null;
+        });
+        assertEquals("概率\n事件\n概率", new MarkdownNoteRepository(directory).read(note.path()).body());
     }
 
     private void verifyEditorCodeCompletion() throws Exception {
@@ -534,13 +610,13 @@ class DesktopSmokeTest {
         TextArea area = onFx(() -> editor(stage));
         await(() -> onFx(area::isFocused));
         onFx(() -> {
-            placeCaret(area, "~~~java\n    sout│ // 保留\n~~~");
+            placeCaret(area, "~~~java\n    System.out.p│ // 保留\n~~~");
             area.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, KeyEvent.CHAR_UNDEFINED, "", KeyCode.SPACE,
                     false, true, false, false));
             assertNotNull(visibleCompletion());
             press(area, KeyCode.TAB);
-            assertEquals("~~~java\n    System.out.println(); // 保留\n~~~", area.getText());
-            assertEquals(area.getText().indexOf(')'), area.getCaretPosition());
+            assertEquals("~~~java\n    System.out.println // 保留\n~~~", area.getText());
+            assertEquals(area.getText().indexOf(" // 保留"), area.getCaretPosition());
             return null;
         });
         completeInEditor(area, "c", "", "dou", " count = 2;", "double", false);
@@ -596,8 +672,8 @@ class DesktopSmokeTest {
             return null;
         });
         await(() -> onFx(area::isFocused));
-        completeInEditor(area, "", "    total_count = 1\n", "tot", "", "total_count", false);
         String savedText = onFx(() -> {
+            placeCaret(area, "~~~\n    total_count = 1\n    total_count│\n~~~");
             type(area, "(");
             assertEquals(')', area.getText().charAt(area.getCaretPosition()));
             int afterOpen = area.getCaretPosition();
@@ -695,11 +771,9 @@ class DesktopSmokeTest {
             var images = (MenuButton) stage.getScene().lookup("#image-menu");
             assertFalse(images.isDisabled());
             assertEquals("插入图片", images.getItems().getFirst().getText());
-            assertEquals("导出单篇分享包", images.getItems().get(1).getText());
-            command(stage, "#image-help").fire();
-            var help = visibleHelp();
-            assertEquals(HelpWindow.Topic.IMAGES, activeHelpTopic(help));
-            help.close();
+            assertEquals("导出单篇分享包", command(stage, "#export-share").getText());
+            assertTrue(((MenuButton) stage.getScene().lookup("#vault-menu")).getItems()
+                    .contains(command(stage, "#export-share")));
 
             editor(stage).setText("# 图片实验\n\n第一张：");
             editor(stage).positionCaret(editor(stage).getLength());
@@ -752,7 +826,7 @@ class DesktopSmokeTest {
             app.openFile(note.path());
             var rejected = answerDialog("确定", dialog -> {
                 assertEquals("无法导出分享包", dialog.getHeaderText());
-                assertTrue(dialog.getContentText().contains(removed.getFileName().toString()));
+                assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains(removed.getFileName().toString()));
             });
             app.exportShare(zip);
             rejected.join();
@@ -894,6 +968,17 @@ class DesktopSmokeTest {
             return null;
         });
 
+        for (String part : List.of("第一段未完成", "")) {
+            onFx(() -> { button(reading, "#ai-send").fire(); return null; });
+            takeRequest(requests).answer().completeExceptionally(new linknote.ai.CompatibleAIClient.Truncated(part));
+            await(() -> onFx(() -> aiStatus(reading).contains("4096")));
+            onFx(() -> {
+                assertNull(reading.getScene().lookup("#ai-adopt"));
+                if (!part.isEmpty()) assertEquals(part, textArea(reading, "#ai-partial").getText());
+                assertEquals(noteBody, editor(stage).getText());
+                return null;
+            });
+        }
         String material = "**我们采用分层采样。**\n\n局限是样本较少。";
         String extraction = """
                 {"fields":{
@@ -906,7 +991,7 @@ class DesktopSmokeTest {
             app.openFile(paper.path());
             var panel = openAIPanel(stage, 1);
             assertEquals("Markdown 原文", materialTabs(panel).getSelectionModel().getSelectedItem().getText());
-            rawMaterial(panel).setText("a".repeat(12001));
+            rawMaterial(panel).setText("a".repeat(32001));
             button(panel, "#ai-send").fire();
             assertTrue(((Label) panel.getScene().lookup("#ai-status")).getText().contains("超过"));
             assertTrue(requests.isEmpty());
@@ -1053,7 +1138,7 @@ class DesktopSmokeTest {
                 return null;
             });
             await(() -> onFx(() -> renderedText(help, "#help-content", "h1").equals(topic.toString())
-                    && !renderedText(help, "#help-content", "li").isBlank()));
+                    && !renderedText(help, "#help-content", "li, td").isBlank()));
         }
         onFx(() -> {
             help.close();
@@ -1205,9 +1290,10 @@ class DesktopSmokeTest {
             var help = visibleHelp();
             assertEquals(HelpWindow.Topic.FORMULA, activeHelpTopic(help));
             help.close();
-            assertEquals(1, requests.size());
-            button(dialog,"#ai-cancel").fire();
-            requests.remove();
+            assertTrue(requests.isEmpty());
+            var include = (CheckBox) dialog.getScene().lookup("#ai-nearby");
+            assertTrue(include.isSelected());
+            include.fire();
             textArea(dialog, "#ai-material").setText("分子为 a 的平方");
             button(dialog, "#ai-send").fire();
             return dialog;
@@ -1367,10 +1453,11 @@ class DesktopSmokeTest {
                 var dialog = openAIPanel(stage,3);
                 var nearby = (CheckBox) dialog.getScene().lookup("#ai-nearby");
                 assertNotNull(nearby);
-                assertFalse(nearby.isSelected());
-                if (useContext) {
-                    button(dialog,"#ai-cancel").fire();
-                    queue.remove();
+                if (useContext != nearby.isSelected()) {
+                    if (!queue.isEmpty()) {
+                        button(dialog,"#ai-cancel").fire();
+                        queue.remove();
+                    }
                     nearby.fire();
                 }
                 button(dialog,"#ai-send").fire();
@@ -1568,7 +1655,7 @@ class DesktopSmokeTest {
         Stage stage = onFx(() -> launch(app));
         onFx(() -> {
             app.openFile(readingList);
-            var name = answerDialog("确定", dialog ->
+            var name = answerDialog("新建", dialog ->
                     ((TextField) dialog.lookup(".text-field")).setText("图像处理论文"));
             command(stage, "#new-paper-button").fire();
             name.join();
@@ -1743,8 +1830,8 @@ class DesktopSmokeTest {
         });
         var warning = answerDialog("确定", dialog -> {
             assertEquals("无法生成重命名清单", dialog.getHeaderText());
-            assertTrue(dialog.getContentText().contains("id"));
-            assertTrue(dialog.getContentText().contains("type"));
+            assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains("id"));
+            assertTrue(((Label) ((javafx.scene.control.ScrollPane) dialog.getContent()).getContent()).getText().contains("type"));
         });
         command(stage, "#rename-button").fire();
         form.join();

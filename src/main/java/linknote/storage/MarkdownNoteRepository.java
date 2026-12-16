@@ -343,7 +343,7 @@ public final class MarkdownNoteRepository {
         return saved;
     }
 
-    Path renameDestination(Note original, String rawStem) throws IOException {
+    public Path renameDestination(Note original, String rawStem) throws IOException {
         String oldName = original.path().getFileName().toString();
         String oldStem = oldName.substring(0, oldName.length() - 3);
         String stem = rawStem.strip();
@@ -458,6 +458,10 @@ public final class MarkdownNoteRepository {
     }
 
     public Path createFolder(Path parent, String name) throws IOException {
+        return Files.createDirectory(folderDestination(parent, name));
+    }
+
+    public Path folderDestination(Path parent, String name) throws IOException {
         String leaf = validTitle(name);
         if (leaf.equalsIgnoreCase(".linknote") || leaf.endsWith(".") || UNSAFE_FILENAME.matcher(leaf).find()
                 || WINDOWS_DEVICE.matcher(leaf).matches()) {
@@ -467,7 +471,8 @@ public final class MarkdownNoteRepository {
         if (excludedVaultPath(folder)) {
             throw new IOException("该名称由 LinkNote 保留，请换一个文件夹名称。");
         }
-        return Files.createDirectory(folder);
+        requireVacant(folder);
+        return folder;
     }
 
     Path internalDirectory(String name, boolean create) throws IOException {
@@ -510,7 +515,7 @@ public final class MarkdownNoteRepository {
         return internalPath(path) || (relative.getNameCount() > 0 && "assets".equalsIgnoreCase(relative.getName(0).toString()));
     }
 
-    static String validTitle(String rawTitle) throws IOException {
+    public static String validTitle(String rawTitle) throws IOException {
         String title = rawTitle.strip();
         if (title.isEmpty() || title.codePoints().anyMatch(Character::isISOControl)) {
             throw new IOException("请输入有效的笔记标题。");

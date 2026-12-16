@@ -30,6 +30,10 @@ class WindowsCredentialsTest {
         try {
             var settings = new AIProfile(vault);
             var expected = new AIProfile.Config("https://example.invalid/v1/chat/completions", "模型", "test-only", 55);
+            vault.call("save", """
+                    {"endpoint":"https://example.invalid/v1/chat/completions","model":"模型","key":"test-only","seconds":55}
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(expected, new AIProfile(vault).config());
             settings.persist(expected).get(10, java.util.concurrent.TimeUnit.SECONDS);
             for (int i = 0; i < 5; i++) {
                 var restored = new AIProfile(new WindowsCredentials(name));
@@ -41,6 +45,17 @@ class WindowsCredentialsTest {
                     }
                 }
             }
+            assertNull(new AIProfile(vault).contextChoice());
+            var limits = new AIProfile.Limits(40000, 4321, 9000, 2048, 1234, 800, 200, true);
+            var custom = new AIProfile.Config(expected.endpoint(), expected.model(), expected.key(), 40, limits);
+            settings.persist(custom).join();
+            var reloaded = new AIProfile(vault);
+            assertEquals(custom, reloaded.config());
+            reloaded.rememberContext(false);
+            assertFalse(new AIProfile(vault).contextChoice());
+            assertEquals(4321, new AIProfile(vault).limits().summary());
+            assertThrows(IllegalArgumentException.class,
+                    () -> new AIProfile.Limits(0, 4321, 9000, 2048, 1234, 800, 200, true));
             vault.call("save", sample);
             assertArrayEquals(sample, new WindowsCredentials(name).call("load", empty));
         } finally {

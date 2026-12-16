@@ -18,12 +18,11 @@ class CodeCompletionTest {
         assertTrue(labels("~~~javascript\nle|\n~~~").contains("let"));
         assertTrue(labels("~~~py\nflo|\n~~~").contains("float"));
         assertTrue(labels("~~~python\nstd::co|\n~~~").isEmpty());
-        assertTrue(labels("~~~java\nsout|\n~~~").contains("sout · 标准输出"));
+        assertTrue(labels("~~~java\nsout|\n~~~").isEmpty());
         assertTrue(labels("~~~java\nret|\n~~~").contains("return"));
         assertTrue(labels("~~~java\n// sout|\n~~~").isEmpty());
         assertTrue(labels("~~~py\nsout|\n~~~").isEmpty());
-        var loop = new CodeCompletion(CompletionWords::defaultWords).suggest("~~~java\n  fori", 14).getFirst();
-        assertEquals("for (int i = 0; i < n; i++) {\n      \n  }", loop.insertion());
+        assertTrue(labels("~~~java\nfori|").isEmpty());
     }
 
     @Test
@@ -39,20 +38,9 @@ class CodeCompletionTest {
     }
 
     @Test
-    void usesNamesFromThisBlockBeforeTheCaretAndSkipsNonCodeText() {
-        var names = labels("""
-                ~~~
-                total_count = 1
-                total_count = 2
-                // total_comment = 3
-                # total_hash = 4
-                string = "total_quoted"
-                tot|
-                total_after = 1
-                ~~~
-                """);
-        assertEquals(List.of("total_count"), names);
-        assertEquals(List.of("result"), labels("~~~ruby\nresult = 1\nres|\n~~~"));
+    void usesOnlyBuiltinsAndSkipsNonCodeText() {
+        assertTrue(labels("~~~java\nint remembered;\nrem|\n~~~").isEmpty());
+        assertTrue(labels("~~~ruby\nresult = 1\nres|\n~~~").isEmpty());
         assertTrue(labels("~~~java\nint remembered;\n~~~\n\n~~~java\nrem|\n~~~").isEmpty());
         assertTrue(labels("~~~java\n/* ret| */\n~~~").isEmpty());
         assertTrue(labels("~~~python\n# pri|\n~~~").isEmpty());

@@ -7,7 +7,6 @@ import java.util.Map;
 
 public record CompletionTask(String formula, String context, boolean display)
         implements AITask<CompletionTask.CompletionResult> {
-    public static final int CONTEXT_LIMIT = 1200;
     private static final int FORMULA_LIMIT = 1600;
     private static final JsonMapper JSON = new JsonMapper();
     private static final String SYSTEM = """
@@ -26,8 +25,8 @@ public record CompletionTask(String formula, String context, boolean display)
     }
 
     public CompletionTask {
-        if (formula.length() + context.length() > CONTEXT_LIMIT) {
-            throw new IllegalArgumentException("公式和说明合计最多 1200 字符，请缩短后再试。");
+        if (formula.codePointCount(0, formula.length()) + context.codePointCount(0, context.length()) > MAX_INPUT) {
+            throw new IllegalArgumentException("公式和说明合计最多 128000 字符，请缩短后再试。");
         }
     }
 

@@ -42,7 +42,8 @@ import java.util.function.Consumer;
 
 public final class AIPanel extends Stage {
     public record Context(NoteSnapshot snapshot, String title, String sourceText, String sourceLabel, boolean paper) { }
-    public record FormulaInput(String source, String nearby, boolean display, boolean unclosed, FormulaAdopter adopter) { }
+    public record FormulaInput(String source, java.util.function.BiFunction<Integer, Integer, String> nearby,
+                               boolean display, boolean unclosed, FormulaAdopter adopter) { }
 
     @FunctionalInterface
     public interface Adopter {
@@ -68,7 +69,9 @@ public final class AIPanel extends Stage {
     private final FormulaInput formula;
     private final java.util.function.Supplier<AIClient> clientFactory;
     private final AISettings settings;
-    private final CheckBox nearby = new CheckBox("同时发送下方附近文字");
+    private final CheckBox nearby = new CheckBox("发送下方附近文字");
+    private final TextArea local = sourceBox("ai-context", "");
+    private final javafx.scene.control.TitledPane extra = new javafx.scene.control.TitledPane();
     private final TextArea material = new TextArea();
     private final AIProfile profile;
     private final ComboBox<PaperTask.Scope> scope = new ComboBox<>(
@@ -113,7 +116,7 @@ public final class AIPanel extends Stage {
         scope.setValue(PaperTask.Scope.ABSTRACT);
         material.setId("ai-material");
         material.setText(context.sourceText());
-        material.setPromptText(formula == null ? "在此粘贴论文摘要或正文" : "可选，粘贴确认要发送的邻近说明");
+        material.setPromptText(formula == null ? "在此粘贴论文摘要或正文" : "补充要求（可选）");
         material.setEditable(paper() || formula != null);
         material.setWrapText(true);
         material.setPrefRowCount(formula == null ? 6 : 2);
@@ -150,7 +153,8 @@ public final class AIPanel extends Stage {
         Runnable refresh = () -> {
             cancelRequest();
             clearResult();
-            status.setText("AI 设置已更新。");
+            if (formula != null) loadContext();
+            status.setText("AI 设置已更新，请确认发送范围。");
             updateRange();
         };
         profile.listen(refresh);
@@ -171,19 +175,20 @@ public final class AIPanel extends Stage {
             run.setText("重新生成");
             nearby.setId("ai-nearby");
             nearby.selectedProperty().addListener((obs, old, value) -> inputChanged());
-            var local = sourceBox("ai-context", formula.nearby());
-            var details = new VBox(6, material);
-            if (!formula.nearby().isBlank()) details.getChildren().addAll(nearby, local);
-            var extra = new javafx.scene.control.TitledPane("补充要求与附近文字", details);
+            var original = sourceBox("ai-original", formula.source().strip());
+            original.setPrefRowCount(1);
+            extra.setText("更多选项");
+            extra.setContent(new VBox(5, new Label("原式"), original, material, nearby, local));
             extra.setAnimated(false);
             extra.setExpanded(false);
-            var original = sourceBox("ai-original", formula.source());
-            original.setPrefRowCount(1);
-            root.getChildren().addAll(original, output, status, new HBox(8,run,cancel), extra, sending);
-            extra.expandedProperty().addListener((obs,old,value)-> {
-                setHeight(value ? 562 : 382);
-                locate(owner);
+            root.getChildren().addAll(output, status, new HBox(8, run, cancel), sending, extra);
+            extra.expandedProperty().addListener((obs, old, expanded) -> {
+                if (isShowing()) {
+                    setHeight(expanded ? 565 : 305);
+                    locate(owner);
+                }
             });
+            loadContext();
         } else {
             var left = new VBox(6, new Label(paper() ? "论文材料" : "原文 · " + context.sourceLabel()), materialTabs());
             VBox.setVgrow(left.getChildren().get(1), Priority.ALWAYS);
@@ -196,8 +201,8 @@ public final class AIPanel extends Stage {
         var scroll = new ScrollPane(root);
         scroll.setFitToWidth(true);
         scroll.setFitToHeight(true);
-        var scene = new Scene(scroll, formula != null ? 420 : owner.getScene().getWidth(),
-                formula != null ? 382 : owner.getScene().getHeight());
+        var scene = new Scene(scroll, formula != null ? 465 : owner.getScene().getWidth(),
+                formula != null ? 305 : owner.getScene().getHeight());
         scene.getStylesheets().addAll(owner.getScene().getStylesheets());
         setScene(scene);
         scene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, event -> {
@@ -205,17 +210,23 @@ public final class AIPanel extends Stage {
                 event.consume();
                 close();
             } else if (formula != null && event.getCode() == javafx.scene.input.KeyCode.TAB
-                    && !event.isShiftDown() && !event.isControlDown() && !apply.isDisabled() && apply.getScene() == scene) {
+                    && !material.isFocused() && !composing && !event.isShiftDown() && !event.isControlDown() && !apply.isDisabled() && apply.getScene() == scene) {
                 event.consume();
                 apply.fire();
             }
         });
+        material.addEventFilter(javafx.scene.input.InputMethodEvent.INPUT_METHOD_TEXT_CHANGED,
+                event -> composing = !event.getComposed().isEmpty());
         setOnShown(event -> {
             locate(owner);
             if (formula != null) {
                 if (clientFactory == null && profile.config().key().isBlank()) {
                     status.setText("请在 AI 设置中保存配置，再点击生成。");
                     run.setText("生成");
+                } else if (profile.contextChoice() == null && !local.getText().isBlank()) {
+                    run.setText("确认并生成");
+                    status.setText("首次补全请核对接收服务和下方文字。可取消勾选，生成后记住选择。");
+                    extra.setExpanded(true);
                 } else send();
             }
         });
@@ -281,8 +292,18 @@ public final class AIPanel extends Stage {
         setY(below >= h ? caret.getMaxY()+6 : caret.getMinY()-h-6);
     }
 
+    private void loadContext() {
+        var limits = profile.limits();
+        local.setText(formula.nearby().apply(limits.before(), limits.after()));
+        nearby.setSelected(!local.getText().isBlank() && !Boolean.FALSE.equals(profile.contextChoice()));
+        nearby.setVisible(!local.getText().isBlank());
+        nearby.setManaged(nearby.isVisible());
+        local.setVisible(nearby.isVisible());
+        local.setManaged(local.isVisible());
+    }
+
     private String formulaContext() {
-        return nearby.isSelected() ? (formula.nearby() + "\n" + material.getText()).strip() : material.getText();
+        return nearby.isSelected() ? (local.getText() + "\n" + material.getText()).strip() : material.getText();
     }
 
     private static TextArea sourceBox(String id, String value) {
@@ -323,23 +344,29 @@ public final class AIPanel extends Stage {
         }
     }
 
+    private int tokens() {
+        var limits = profile.limits();
+        return formula != null ? limits.formula() : writing ? limits.writing() : paper() ? limits.paper() : limits.summary();
+    }
+
+    private int length() {
+        String input = formula == null ? material.getText() : formula.source() + formulaContext();
+        return input.codePointCount(0, input.length());
+    }
+
     private void updateRange() {
         String range = paper() ? "粘贴的" + scope.getValue() : context.sourceLabel();
-        String target = settings.targetLabel();
-        int length = material.getText().length();
-        if (formula != null) {
-            length = formula.source().length() + formulaContext().length();
-        }
-        sending.setText((formula == null ? "待处理 " + range : nearby.isSelected() ? "公式及附近文字" : "公式及补充要求")
-                + " · " + length + " 字符 · " + target);
+        if (formula != null) range = nearby.isSelected() ? "公式及附近文字" : "公式及补充要求";
+        sending.setText(range + " · " + length() + " / " + profile.limits().material()
+                + " 字符 · 请求输出上限 " + tokens() + " tokens\n接收服务 · " + settings.targetLabel());
     }
 
     private void showMaterial(MarkdownReadView materialPreview) {
         String source = material.getText();
         if (source.isBlank()) {
             source = "请先提供待处理的文本。";
-        } else if (source.length() > AITask.MATERIAL_LIMIT) {
-            source = "材料超过 12000 字符。请切换到「Markdown 原文」查看，缩小选区或减少粘贴的内容。";
+        } else if (length() > profile.limits().material()) {
+            source = "材料超过 " + profile.limits().material() + " 字符。请切换到「Markdown 原文」查看，缩小选区或减少粘贴的内容。";
         }
         materialPreview.show(source);
     }
@@ -358,19 +385,33 @@ public final class AIPanel extends Stage {
         }
         try {
             String text = material.getText();
+            if (length() > profile.limits().material()) {
+                status.setText("材料超过 " + profile.limits().material() + " 字符。请缩短内容或调整 AI 设置。");
+                return;
+            }
             if (formula != null) {
+                if (!local.getText().isBlank() && (clientFactory != null || !profile.config().key().isBlank())
+                        && !Boolean.valueOf(nearby.isSelected()).equals(profile.contextChoice())) {
+                    try {
+                        profile.rememberContext(nearby.isSelected());
+                    } catch (IOException failure) {
+                        status.setText("无法保存发送范围，请在 AI 设置中重新保存。未发送请求。");
+                        return;
+                    }
+                }
+                extra.setExpanded(false);
                 var task = new CompletionTask(formula.source(), formulaContext(), formula.display());
                 start(task, this::showCompletion);
             } else if (writing) {
                 var task = new WritingTask(text);
-                start(task, this::showWriting);
+                start(task, this::showText);
             } else if (paper()) {
                 var selected = requested.entrySet().stream().filter(entry -> entry.getValue().isSelected())
                         .map(Map.Entry::getKey).toList();
                 var task = new PaperTask(text, scope.getValue(), selected);
                 start(task, result -> showSuggestions(task, result));
             } else {
-                start(new ReadingTask(text), this::showSummary);
+                start(new ReadingTask(text), this::showText);
             }
         } catch (IllegalArgumentException invalid) {
             status.setText(invalid.getMessage());
@@ -382,7 +423,7 @@ public final class AIPanel extends Stage {
         service = new AIService(client, ForkJoinPool.commonPool(), settings.timeoutSeconds());
         CompletableFuture<AIService.Result<R>> request;
         try {
-            request = service.submit(task, context.snapshot());
+            request = service.submit(task, context.snapshot(), tokens());
         } catch (RuntimeException failure) {
             finishRequest();
             throw new IllegalArgumentException("无法启动 AI 请求，请检查连接设置。");
@@ -396,7 +437,17 @@ public final class AIPanel extends Stage {
                 return;
             }
             finishRequest();
-            if (failure != null) {
+            Throwable cause = failure instanceof java.util.concurrent.CompletionException ? failure.getCause() : failure;
+            if (cause instanceof linknote.ai.CompatibleAIClient.Truncated cut) {
+                run.setText("重新生成");
+                status.setText("服务端截断了回答（请求上限 " + tokens() + " tokens）。"
+                        + (cut.partial.isBlank() ? "没有返回正文。" : "内容不完整，仅供复制。"));
+                if (!cut.partial.isBlank()) {
+                    var raw = sourceBox("ai-partial", cut.partial);
+                    VBox.setVgrow(raw, Priority.ALWAYS);
+                    output.getChildren().setAll(raw, copyButton("复制片段", cut.partial));
+                }
+            } else if (failure != null) {
                 status.setText(AIService.errorMessage(failure));
             } else {
                 show.accept(result);
@@ -405,25 +456,30 @@ public final class AIPanel extends Stage {
         }));
     }
 
-    private void showWriting(AIService.Result<String> result) {
-        var preview = new MarkdownReadView("writing-preview");
+    private static Button copyButton(String caption, String text) {
+        var copy = new Button(caption);
+        copy.setOnAction(event -> {
+            var data = new ClipboardContent();
+            data.putString(text);
+            Clipboard.getSystemClipboard().setContent(data);
+        });
+        return copy;
+    }
+
+    private void showText(AIService.Result<String> result) {
+        var preview = new MarkdownReadView(writing ? "writing-preview" : "ai-summary");
         preview.show(result.value());
-        var raw = sourceBox("writing-source", result.value());
-        var tabs = new TabPane(new Tab("预览", preview.view()), new Tab("Markdown 源文", raw));
+        var raw = sourceBox(writing ? "writing-source" : "ai-summary-source", result.value());
+        var tabs = new TabPane(new Tab("预览", preview.view()), new Tab("Markdown 原文", raw));
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         VBox.setVgrow(tabs, Priority.ALWAYS);
         var reject = new Button("保留原文");
         reject.setOnAction(event -> close());
-        var copy = new Button("复制建议");
-        copy.setOnAction(event -> {
-            var data = new ClipboardContent();
-            data.putString(result.value());
-            Clipboard.getSystemClipboard().setContent(data);
-        });
-        configureTextSave(result, "确认应用并保存");
+        var copy = copyButton(writing ? "复制建议" : "复制总结", result.value());
+        configureTextSave(result, writing ? "确认应用并保存" : "确认追加总结并保存");
         output.getChildren().setAll(tabs, new FlowPane(8, 6, reject, copy, apply));
-        status.setText("整理前 " + material.getLength() + " 字符，整理后 "
-                + result.value().length() + " 字符。请核对事实和数字，确认后保存当前草稿。");
+        status.setText(writing ? "整理前 " + material.getLength() + " 字符，整理后 "
+                + result.value().length() + " 字符。请核对事实和数字，确认后保存当前草稿。" : "总结已返回");
     }
 
     private void configureTextSave(AIService.Result<String> result, String caption) {
@@ -446,25 +502,6 @@ public final class AIPanel extends Stage {
         });
     }
 
-    private void showSummary(AIService.Result<String> result) {
-        status.setText("总结已返回");
-        var summary = new MarkdownReadView("ai-summary");
-        summary.show(result.value());
-        VBox.setVgrow(summary.view(), Priority.ALWAYS);
-        var copy = new Button("复制总结");
-        copy.setOnAction(event -> {
-            var content = new ClipboardContent();
-            content.putString(result.value());
-            Clipboard.getSystemClipboard().setContent(content);
-        });
-        configureTextSave(result, "确认追加总结并保存");
-        var tabs = new TabPane(new Tab("总结预览", summary.view()),
-                new Tab("Markdown 原文", sourceBox("ai-summary-source", result.value())));
-        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
-        VBox.setVgrow(tabs, Priority.ALWAYS);
-        output.getChildren().setAll(tabs, new HBox(9, copy, apply));
-    }
-
     private void showCompletion(AIService.Result<CompletionTask.CompletionResult> result) {
         if (!current.getAsBoolean()) {
             return;
@@ -484,9 +521,10 @@ public final class AIPanel extends Stage {
         }
         code.setPrefRowCount(1);
         preview.view().setPrefHeight(78);
-        output.getChildren().setAll(preview.view(), code);
+        output.getChildren().setAll(preview.view());
+        ((VBox) extra.getContent()).getChildren().add(code);
         apply.setText("Tab 接受");
-        apply.getStyleClass().add("primary");
+        if (!apply.getStyleClass().contains("primary")) apply.getStyleClass().add("primary");
         var actions = (HBox) run.getParent();
         if (!actions.getChildren().contains(apply)) actions.getChildren().add(0, apply);
         run.setText("重新生成");
@@ -570,6 +608,7 @@ public final class AIPanel extends Stage {
         output.getChildren().clear();
         proposed.clear();
         apply.setDisable(true);
+        if (formula != null) ((VBox) extra.getContent()).getChildren().removeIf(node -> "ai-formula-source".equals(node.getId()));
         if (formula != null && apply.getParent() instanceof HBox bar) bar.getChildren().remove(apply);
     }
 
@@ -578,6 +617,8 @@ public final class AIPanel extends Stage {
         apply.setText("追加并保存（" + count + "）");
         apply.setDisable(!current.getAsBoolean() || count == 0);
     }
+
+    private boolean composing;
 
     private boolean paper() {
         return context.paper();

@@ -41,10 +41,63 @@ class PreviewJourney {
         javax.imageio.ImageIO.write(out,"png",file.toFile());
     }
 
+    private void verifyBoxEdges(Path input, String tag) throws Exception {
+        js("Array.from(document.querySelectorAll('h3,h4')).find(e=>e.textContent.includes('2.5.1 密度')).scrollIntoView()");
+        await("Array.from(document.querySelectorAll('.fbox')).some(e=>Math.abs(e.getBoundingClientRect().top)<120)");
+        String heading = "Array.from(document.querySelectorAll('h3,h4')).find(e=>e.textContent.includes('2.5.1 密度')).getBoundingClientRect().top";
+        for (var mode : java.util.List.of("preview-only", "dual", "editor-only", "dual")) {
+            fx(() -> {
+                stage.getScene().getRoot().lookupAll(".menu-button").stream()
+                        .map(javafx.scene.control.MenuButton.class::cast).flatMap(m -> m.getItems().stream())
+                        .filter(item -> mode.equals(item.getId())).findFirst().orElseThrow().fire();
+                return null;
+            });
+            Thread.sleep(450);
+            if (!mode.equals("editor-only")) assertEquals(0, ((Number) js(heading)).doubleValue(), 2, mode);
+        }
+        double width = fx(stage::getWidth);
+        for (int step : new int[]{0,1,2,3,4,3,2,1,0}) {
+            fx(() -> { stage.setWidth(width + step); return null; });
+            Thread.sleep(180);
+            js("Array.from(document.querySelectorAll('h3,h4')).find(e=>e.textContent.includes('2.5.1 密度')).scrollIntoView()");
+            Thread.sleep(100);
+            String bounds = (String) js("""
+                    Array.from(document.querySelectorAll('.fbox'), e=>e.getBoundingClientRect())
+                    .filter(r=>r.top>0 && r.bottom<innerHeight).slice(0,4)
+                    .map(r=>[r.left,r.top,r.right,r.bottom].map(Math.round).join(',')).join(';')
+                    """);
+            var pixels = fx(() -> view.snapshot(null, null));
+            String[] boxes = bounds.split(";");
+            assertEquals(4, boxes.length, bounds);
+            for (String box : boxes) {
+                int[] b = java.util.Arrays.stream(box.split(",")).mapToInt(Integer::parseInt).toArray();
+                for (int side = 0; side < 4; side++) {
+                    boolean vertical = side % 2 == 0;
+                    int start = vertical ? b[1] : b[0], end = vertical ? b[3] : b[2];
+                    int gaps = 0;
+                    for (int i = start + 2; i < end - 2; i++) {
+                        boolean ink = false;
+                        for (int d = -2; d <= 2; d++) {
+                            int pos = b[side] + d;
+                            var color = pixels.getPixelReader().getColor(vertical ? pos : i, vertical ? i : pos);
+                            if (color.getBrightness() < .85) ink = true;
+                        }
+                        if (!ink) gaps++;
+                    }
+                    if (gaps > 1) {
+                        capture(input.resolve(tag + "missing-edge.png"));
+                        fail("width " + (width+step) + ", box " + box + ", side " + side + ", gaps " + gaps);
+                    }
+                }
+            }
+        }
+        capture(input.resolve(tag + "density.png"));
+    }
+
     @Test void realDocuments(@TempDir Path folder) throws Exception {
         var input=Path.of(System.getProperty("linknote.previewSamples","target/real_preview"));
         boolean baseline=Boolean.getBoolean("linknote.before");
-        String tag=System.getProperty("tag","new07");
+        String tag=System.getProperty("tag","new08");
         Platform.startup(()->Platform.setImplicitExit(false));
         try {
             var app=fx(()->{
@@ -81,6 +134,7 @@ class PreviewJourney {
                         capture(input.resolve(tag+"independence.png"));
                         js("scrollBy(0,380)");
                         capture(input.resolve(tag+"lower.png"));
+                        verifyBoxEdges(input, tag);
                         js("window.scrollTo(0,0)");
                     }
                 }

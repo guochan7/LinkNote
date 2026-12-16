@@ -26,7 +26,7 @@ class CompletionTaskTest {
         assertEquals("\\frac{a}{b}", material.get("formula").textValue());
         assertEquals("分子为 a 的平方", material.get("context").textValue());
         assertTrue(task.instructions().contains("完整数学表达式"));
-        assertThrows(IllegalArgumentException.class, () -> new CompletionTask("a=b", "x".repeat(1198), false));
+        assertThrows(IllegalArgumentException.class, () -> new CompletionTask("a=b", "x".repeat(AITask.MAX_INPUT - 2), false));
     }
 
     @Test

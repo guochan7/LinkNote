@@ -42,6 +42,6 @@ class PaperTaskTest {
         assertThrows(IllegalStateException.class, () -> task.parse("{\"fields\":[]}"));
         var unknown = task.parse("{\"fields\":{\"method\":{\"value\":42,\"evidence\":\"使用分层采样。\"}}}");
         assertTrue(unknown.stream().noneMatch(PaperTask.Suggestion::known));
-        assertThrows(IllegalArgumentException.class, () -> new ReadingTask("a".repeat(AITask.MATERIAL_LIMIT + 1)));
+        assertThrows(IllegalArgumentException.class, () -> new ReadingTask("a".repeat(AITask.MAX_INPUT + 1)));
     }
 }

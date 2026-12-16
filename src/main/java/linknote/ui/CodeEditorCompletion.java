@@ -16,7 +16,7 @@ public final class CodeEditorCompletion {
     private static final int ROW_HEIGHT = 28;
     private static final int VISIBLE_ROWS = 6;
     private final TextArea editor;
-    private final CodeCompletion completion;
+    final CodeCompletion completion;
     private final Popup popup = new Popup();
     private final ListView<CodeCompletion.Candidate> candidates = new ListView<>();
     private String suggestedText;
@@ -210,8 +210,7 @@ public final class CodeEditorCompletion {
                 && editor.getCaretPosition() == suggestedCaret && editor.getText().equals(suggestedText);
         dismiss();
         if (current) {
-            editor.replaceText(candidate.start(), candidate.end(), candidate.insertion());
-            editor.positionCaret(candidate.start() + candidate.cursor());
+            editor.replaceText(candidate.start(), candidate.end(), candidate.label());
         }
     }
 }

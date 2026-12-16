@@ -21,9 +21,9 @@ public record WritingTask(String material) implements AITask<String> {
 
     @Override
     public String parse(String answer) {
-        if (answer == null || answer.isBlank() || answer.length() > 24000
+        if (answer == null || answer.isBlank()
                 || answer.chars().anyMatch(c -> Character.isISOControl(c) && "\n\t\r".indexOf(c) < 0)) {
-            throw new IllegalStateException("整理结果为空、过长或含无效字符，请缩小选区后重试。");
+            throw new IllegalStateException("整理结果为空或含无效字符，请缩小选区后重试。");
         }
         return answer.replace("\r\n", "\n").replace('\r', '\n');
     }

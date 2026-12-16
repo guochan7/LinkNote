@@ -62,7 +62,7 @@ public final class NoteGraphView extends BorderPane {
     private UUID selected;
     private boolean active;
 
-    public NoteGraphView(Consumer<Note> openNote, Runnable openHelp) {
+    public NoteGraphView(Consumer<Note> openNote, Runnable openHelp, Runnable back) {
         this.openNote = openNote;
         setId("note-graph");
         getStyleClass().addAll("workspace", "graph-view");
@@ -78,7 +78,9 @@ public final class NoteGraphView extends BorderPane {
         zoomIn.setAccessibleText("放大图谱");
         zoomOut.setAccessibleText("缩小图谱");
         var help = control("帮助", "graph-help", openHelp);
-        var controls = new HBox(12, heading, summary, relayout, zoomOut, zoomIn, layoutStatus, help);
+        var exit = control("← 返回编辑", "graph-back", back);
+        exit.getStyleClass().add("primary");
+        var controls = new HBox(9, exit, heading, summary, relayout, zoomOut, zoomIn, layoutStatus, help);
         controls.setAlignment(Pos.CENTER_LEFT);
         hint.setId("graph-hint");
         hint.setWrapText(true);

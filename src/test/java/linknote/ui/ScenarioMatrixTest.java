@@ -76,7 +76,7 @@ class ScenarioMatrixTest {
                         if (pair.getValue().equals("文档")) assertFalse(html.contains("href=\"https://example.com"));
                     }));
         }
-        for (var item : Map.of("c","strl","cpp","std::co","java","sout","python","pri","js","console.lo").entrySet()) {
+        for (var item : Map.of("c","strl","cpp","std::co","java","System.o","python","pri","js","console.lo").entrySet()) {
             for (String style : List.of("active","comment","string","draft")) cases.add(dynamicTest("code "+item.getKey()+style,()->{
                 String prefix="~~~"+item.getKey()+"\n"+switch(style) {
                     case "comment" -> item.getKey().equals("python")?"# ":"// ";

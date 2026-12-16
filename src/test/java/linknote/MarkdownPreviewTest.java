@@ -34,17 +34,17 @@ class MarkdownPreviewTest {
     @Test
     void locatesDraftOnlyForCompletionAndKeepsDefinitionsInSection() {
         String body = "# 旧\n质量无关\n\n## 动能\n设质量 m，速度 v。\n$E_k =";
-        var found = preview.formulaContextAt(body, body.length(), 400).orElseThrow();
-        assertTrue(found.nearby().contains("质量 m"));
-        assertFalse(found.nearby().contains("无关"));
-        assertEquals("", preview.formulaContextAt(body, body.length(), 0).orElseThrow().nearby());
+        var found = preview.mathTarget(body, body.length(), body.length()).orElseThrow();
+        String nearby = preview.nearbyText(body, found, 1000, 300);
+        assertTrue(nearby.contains("质量 m"));
+        assertFalse(nearby.contains("无关"));
         assertTrue(preview.formulaAt(body, body.length()).isEmpty());
         String multi = "$$\nx^2+\ny^2=";
-        assertTrue(preview.formulaContextAt(multi, multi.length(), 0).orElseThrow().range().display());
+        assertTrue(preview.formulaContextAt(multi, multi.length()).orElseThrow().range().display());
         for (String invalid : List.of("~~~java\n$x=", "    $x=", "\\$x=", "价格 $100", "$100 for lunch", "$some text", "\u0060$x=", "$$$x=", "$x\n文本", "$x$后文", "单价 $ 5")) {
-            assertTrue(preview.formulaContextAt(invalid, invalid.length(), 400).isEmpty(), invalid);
+            assertTrue(preview.formulaContextAt(invalid, invalid.length()).isEmpty(), invalid);
         }
-        assertTrue(preview.formulaContextAt("\u0060$x=\u0060", 4, 0).isEmpty());
+        assertTrue(preview.formulaContextAt("\u0060$x=\u0060", 4).isEmpty());
     }
 
     @Test
@@ -68,18 +68,15 @@ class MarkdownPreviewTest {
     }
 
     @Test
-    void takesOnlyLocalSentenceOrNearbyParagraphsWhenContextIsEnabled() {
-        String inline = "# 勾股定理\n\n其他说明。斜边记为 c，所以 $a^2+b^2=$。另一件事情。\n";
-        int caret = inline.indexOf("=$") + 1;
-        String context = preview.formulaContextAt(inline, caret, 400).orElseThrow().nearby();
-        assertEquals("勾股定理\n斜边记为 c，所以\n。", context);
-        assertEquals("", preview.formulaContextAt(inline, caret, 0).orElseThrow().nearby());
-        assertTrue(preview.formulaContextAt(inline, caret, 1).orElseThrow().nearby().length() <= 1);
-
-        String display = "# 旧小节\n\n旧小节内容。\n\n# 分式\n\n分子 a，分母 b。\n\n"
-                + "$$\n\\frac{a}{b}\n$$\n\n当前小节的解释。\n\n# 下一小节\n\n无关内容。";
-        var nearby = preview.formulaContextAt(display, display.indexOf("{a") + 2, 400).orElseThrow();
-        assertEquals("分式\n分子 a，分母 b。\n当前小节的解释。", nearby.nearby());
+    void takesOnlyConfiguredTextAndCurrentHeading() {
+        String text = "# 旧\n旧材料\n\n### 协方差矩阵\n设随机向量 X。\n\n$$\\Sigma=$$\n\n其第 i,j 个元素。\n\n# 后续\n隐私";
+        int caret = text.indexOf("=$");
+        var target = preview.mathTarget(text, caret, caret).orElseThrow();
+        assertEquals("协方差矩阵\n设随机向量 X。\n其第 i,j 个元素。", preview.nearbyText(text, target, 1000, 300));
+        String longText = "📕".repeat(1200) + "$x=$" + "📘".repeat(500);
+        var longTarget = preview.mathTarget(longText, 2402, 2402).orElseThrow();
+        assertEquals("📕".repeat(1000) + "\n" + "📘".repeat(300), preview.nearbyText(longText, longTarget, 1000, 300));
+        assertTrue(preview.nearbyText(longText, longTarget, 0, 0).isEmpty());
     }
 
     @Test

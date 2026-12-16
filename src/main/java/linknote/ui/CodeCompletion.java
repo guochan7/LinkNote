@@ -5,15 +5,13 @@ import com.vladsch.flexmark.ast.FencedCodeBlock;
 import com.vladsch.flexmark.parser.Parser;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
 final class CodeCompletion {
-    record Candidate(String label, int start, int end, String insertion, int cursor) { }
+    record Candidate(String label, int start, int end) { }
 
     record Block(int start, int end, boolean closed, int quoteDepth, Language language) {
         boolean contains(int caret) {
@@ -31,10 +29,6 @@ final class CodeCompletion {
     private static final String C_COMMENTS = "//[^\\r\\n]*+|/\\*[\\s\\S]*?(?:\\*/|\\z)";
     private static final String HASH_COMMENT = "#[^\\r\\n]*+";
     private static final String JS_TEMPLATE = "\\x60(?:\\\\[\\s\\S]|[^\\x60\\\\])*+(?:\\x60|\\z)";
-    private static final Set<String> RESERVED = Set.of("return", "break", "continue", "new", "void", "def",
-            "function", "class", "import", "public", "private", "protected", "static", "const", "var", "let");
-    private static final int MAX_BLOCK_NAMES = 16;
-
     enum Language {
         C("C", C_COMMENTS),
         CPP("C++", C_COMMENTS),
@@ -48,7 +42,7 @@ final class CodeCompletion {
 
         Language(String label, String nonNames) {
             this.label = label;
-            this.tokens = Pattern.compile(nonNames + "|" + QUOTES + "|" + IDENTIFIER);
+            this.tokens = Pattern.compile(nonNames + "|" + QUOTES);
         }
 
         String key() {
@@ -111,37 +105,13 @@ final class CodeCompletion {
         }
         String prefix = text.substring(start, caret);
         var language = block.language();
-        var matches = new LinkedHashSet<String>();
-        var tokens = language.tokens.matcher(text).region(block.start(), block.end());
-        while (tokens.find() && tokens.start() < start) {
-            if (tokens.end() > start) {
-                return List.of();
-            }
-            String name = tokens.group(1);
-            if (name != null && name.length() <= 96 && !RESERVED.contains(name) && matches.size() < MAX_BLOCK_NAMES) {
-                addMatching(matches, prefix, name);
-            }
+        var nonCode = language.tokens.matcher(text).region(block.start(), block.end());
+        while (nonCode.find() && nonCode.start() < start) {
+            if (nonCode.end() > start) return List.of();
         }
-        for (String name : words.apply(language)) {
-            addMatching(matches, prefix, name);
-        }
-        var candidates = new ArrayList<Candidate>(matches.size());
-        if (language == Language.JAVA) {
-            if ("sout".startsWith(prefix)) {
-                String out = "System.out.println(";
-                candidates.add(new Candidate("sout · 标准输出", start, caret, out + ");", out.length()));
-            }
-            if ("fori".startsWith(prefix)) {
-                String indent = indentation(text, caret, block);
-                String loop = "for (int i = 0; i < n; i++) {\n" + indent + "    ";
-                candidates.add(new Candidate("fori · 下标循环", start, caret, loop + "\n" + indent + "}", loop.length()));
-            }
-            if ("return".startsWith(prefix) && prefix.length() < 6) matches.add("return");
-        }
-        for (String name : matches) {
-            candidates.add(new Candidate(name, start, caret, name, name.length()));
-        }
-        return List.copyOf(candidates);
+        return words.apply(language).stream()
+                .filter(name -> name.startsWith(prefix) && !name.equals(prefix))
+                .map(name -> new Candidate(name, start, caret)).toList();
     }
 
     String indentation(String text, int caret, Block block) {
@@ -228,11 +198,5 @@ final class CodeCompletion {
 
     static boolean identifierPart(int codePoint) {
         return Character.isUnicodeIdentifierPart(codePoint) || codePoint == '$';
-    }
-
-    private static void addMatching(Set<String> matches, String prefix, String name) {
-        if (name.startsWith(prefix) && !name.equals(prefix)) {
-            matches.add(name);
-        }
     }
 }

@@ -93,6 +93,27 @@ class AIProbeTest {
                     Map.of("finish_reason", "length", "message", Map.of("content", "{"))))));
             var truncated = assertThrows(CompletionException.class, () -> AIProbe.run(client).join());
             assertEquals("模型回答达到输出上限，内容被截断。", truncated.getCause().getMessage());
+            assertEquals("{", ((CompatibleAIClient.Truncated) truncated.getCause()).partial);
+            var article = "算".repeat(8235);
+            for (String part : List.of("", "已完成部分".repeat(2000))) {
+                responseBody.set(json.writeValueAsBytes(Map.of("choices", List.of(
+                        Map.of("finish_reason", "length", "message", Map.of("content", part))))));
+                var task = new ReadingTask(article);
+                var failure = assertThrows(CompletionException.class,
+                        () -> client.complete(task.prompt(), task.maxTokens()).join());
+                assertEquals(part, ((CompatibleAIClient.Truncated) failure.getCause()).partial);
+                var sent = json.readTree(requestBody.get());
+                assertEquals(4096, sent.path("max_tokens").intValue());
+                assertTrue(requestBody.get().contains(article));
+            }
+            responseBody.set(json.writeValueAsBytes(Map.of("choices", List.of(
+                    Map.of("finish_reason", "stop", "message", Map.of("content", article))))));
+            for (int size : List.of(31999, 32000)) {
+                var task = new ReadingTask("数".repeat(size));
+                assertEquals(article, task.parse(client.complete(task.prompt(), 5678).join()));
+                assertEquals(5678, json.readTree(requestBody.get()).path("max_tokens").intValue());
+            }
+            assertEquals(32000, new WritingTask(article).parse("量".repeat(32000)).length());
             responseBody.set("non-JSON gateway response".getBytes(StandardCharsets.UTF_8));
             var invalid = assertThrows(CompletionException.class, () -> AIProbe.run(client).join());
             assertEquals("AI 服务的 HTTP 响应不是有效的 JSON 对象。", invalid.getCause().getMessage());

@@ -15,6 +15,15 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 public final class CompatibleAIClient implements AIClient {
+    public static final class Truncated extends IllegalStateException {
+        public final String partial;
+
+        public Truncated(String partial) {
+            super("模型回答达到输出上限，内容被截断。");
+            this.partial = partial;
+        }
+    }
+
     private static final int MAX_RESPONSE = 512 * 1024;
     private final Duration deadline;
     private static final JsonMapper JSON = new JsonMapper();
@@ -106,7 +115,8 @@ public final class CompatibleAIClient implements AIClient {
         JsonNode choice = parseObject(response.body(), "AI 服务的 HTTP 响应不是有效的 JSON 对象。")
                 .path("choices").path(0);
         if ("length".equals(choice.path("finish_reason").asText())) {
-            throw new IllegalStateException("模型回答达到输出上限，内容被截断。");
+            var content = choice.path("message").path("content");
+            throw new Truncated(content.isTextual() ? content.textValue() : "");
         }
         return requireText(choice.path("message"), "content");
     }

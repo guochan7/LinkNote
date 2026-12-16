@@ -21,14 +21,14 @@ public record ReadingTask(String material) implements AITask<String> {
 
     @Override
     public int maxTokens() {
-        return 1024;
+        return 4096;
     }
 
     @Override
     public String parse(String answer) {
         String value = answer.strip();
-        if (value.isEmpty() || value.length() > 8_000) {
-            throw new IllegalStateException("总结为空或超出显示上限。");
+        if (value.isEmpty()) {
+            throw new IllegalStateException("总结为空。");
         }
         return value;
     }

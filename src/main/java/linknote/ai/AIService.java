@@ -26,8 +26,12 @@ public final class AIService implements AutoCloseable {
     }
 
     public <R> CompletableFuture<Result<R>> submit(AITask<R> task, NoteSnapshot snapshot) {
+        return submit(task, snapshot, task.maxTokens());
+    }
+
+    public <R> CompletableFuture<Result<R>> submit(AITask<R> task, NoteSnapshot snapshot, int tokens) {
         UUID taskId = UUID.randomUUID();
-        var reply = client.complete(task.instructions(), task.prompt(), task.maxTokens());
+        var reply = client.complete(task.instructions(), task.prompt(), tokens);
         var result = reply.thenApplyAsync(answer -> new Result<>(taskId, snapshot, task.parse(answer)), executor)
                 .orTimeout(timeoutSeconds, TimeUnit.SECONDS);
         result.whenComplete((value, failure) -> {

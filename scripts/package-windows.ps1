@@ -68,7 +68,9 @@ try {
     $app = Join-Path $out "LinkNote"
     $samples = Join-Path $app "sample_vault/notes"
     New-Item -ItemType Directory -Path $samples | Out-Null
-    Copy-Item -LiteralPath "sample_vault/notes/matrix_blocking.md","sample_vault/notes/cache_locality.md" -Destination $samples
+    foreach ($example in "bayes","conditional","total","rod","paper_reading","matrix_blocking","cache_locality") {
+        Copy-Item -LiteralPath "sample_vault/notes/$example.md" -Destination $samples
+    }
     Copy-Item -LiteralPath README.md -Destination $out
     Copy-Item -LiteralPath docs/dependency_notices.md -Destination $notices
     $base = git rev-parse HEAD

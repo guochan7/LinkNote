@@ -8,29 +8,29 @@ import linknote.ui.LivePreview;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
-import javafx.scene.control.Alert;
+import linknote.ui.EditorActions;
+import linknote.ui.UiDialogs;
+import static linknote.ui.EditorActions.command;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
-import javafx.scene.control.ChoiceDialog;
-import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Menu;
 import javafx.scene.control.MenuButton;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
-import javafx.scene.control.TextInputDialog;
 import javafx.scene.control.TitledPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -54,7 +54,6 @@ import linknote.storage.MarkdownNoteRepository;
 import linknote.storage.NoteRenameService;
 import linknote.storage.NoteShareExporter;
 import linknote.ui.AIPanel;
-import linknote.ui.CodeEditorCompletion;
 import linknote.ui.AIProfile;
 import linknote.ui.HelpWindow;
 import linknote.ui.MarkdownPreview;
@@ -70,11 +69,12 @@ import java.util.Objects;
 import java.util.function.BiFunction;
 
 public final class LinkNoteApp extends Application {
-    private static final Path SAMPLE_NOTE = Path.of("sample_vault", "notes", "matrix_blocking.md");
+    private static final Path SAMPLE_NOTE = Path.of("sample_vault", "notes", "bayes.md");
     private final MarkdownPreview markdown = new MarkdownPreview();
     private final java.util.function.Supplier<AIClient> clientFactory;
 
     private Stage stage;
+    private UiDialogs dialogs;
     private BorderPane view;
     private Node welcome;
     private Node workspace;
@@ -86,7 +86,7 @@ public final class LinkNoteApp extends Application {
     private TextField searchField;
     private TextField title;
     private TextArea editor;
-    private CodeEditorCompletion codeCompletion;
+    private EditorActions actions;
     private AIProfile profile;
     private WebView preview;
     private Label folderLabel;
@@ -94,8 +94,10 @@ public final class LinkNoteApp extends Application {
     private MenuItem graphButton;
     private MenuItem renameButton;
     private Button saveButton;
-    private MenuButton aiMenu;
-    private MenuButton imageMenu;
+    private final SplitPane panes = new SplitPane();
+    private VBox editorPane;
+    private BorderPane previewPane;
+    private double splitPosition = .5;
     private MenuItem extractItem;
     private MenuItem removeNoteItem;
     private MenuItem restoreNoteItem;
@@ -138,7 +140,8 @@ public final class LinkNoteApp extends Application {
     @Override
     public void start(Stage window) {
         stage = window;
-        profile = new AIProfile();
+        dialogs = new UiDialogs(window);
+        profile = clientFactory == null ? new AIProfile() : AIProfile.temporary();
         view = buildView();
         previewDelay = new PauseTransition(Duration.millis(200));
         previewDelay.setOnFinished(event -> refreshPreview());
@@ -161,6 +164,12 @@ public final class LinkNoteApp extends Application {
         Scene scene = new Scene(view, 1200, 740);
         scene.getStylesheets().add(Objects.requireNonNull(getClass().getResource("/linknote.css")).toExternalForm());
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.S, KeyCombination.SHORTCUT_DOWN), this::saveCurrentNote);
+        scene.addEventHandler(javafx.scene.input.KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() == KeyCode.ESCAPE && view.getCenter() == graph) {
+                showWorkspace();
+                event.consume();
+            }
+        });
         stage.setTitle("LinkNote");
         stage.setMinWidth(860);
         stage.setMinHeight(560);
@@ -186,80 +195,69 @@ public final class LinkNoteApp extends Application {
 
     private BorderPane buildView() {
         var open = command("打开文件", "open-button", this::chooseFile);
-        var openVault = new MenuItem("打开笔记库");
-        openVault.setOnAction(event -> chooseVault());
-        importMarkdownItem = new MenuItem("导入 Markdown");
-        importMarkdownItem.setDisable(true);
-        importMarkdownItem.setOnAction(event -> {
+        var openVault = command("打开笔记库", "open-vault", this::chooseVault);
+        importMarkdownItem = command("导入 Markdown", "import-markdown", () -> {
             Path file = chooseMarkdownFile("选择要导入的 Markdown 文件");
             if (file != null) {
                 importMarkdown(file);
             }
         });
-        refreshVaultItem = new MenuItem("刷新笔记库");
+        refreshVaultItem = command("刷新笔记库", "refresh", this::refreshVault);
+        createFolderItem = command("新建文件夹", "new-folder", this::chooseNewFolder);
+        removeNoteItem = command("删除当前笔记", "delete-note", this::chooseDeleteNote);
+        restoreNoteItem = command("恢复已删除笔记", "restore-note", this::chooseRestoreNote);
         refreshVaultItem.setDisable(true);
-        refreshVaultItem.setOnAction(event -> refreshVault());
-        createFolderItem = new MenuItem("新建文件夹");
         createFolderItem.setDisable(true);
-        createFolderItem.setOnAction(event -> chooseNewFolder());
-        removeNoteItem = new MenuItem("删除当前笔记");
-        removeNoteItem.setDisable(true);
-        removeNoteItem.setOnAction(event -> chooseDeleteNote());
-        restoreNoteItem = new MenuItem("恢复已删除笔记");
-        restoreNoteItem.setDisable(true);
-        restoreNoteItem.setOnAction(event -> chooseRestoreNote());
-        var vaultMenu = new MenuButton("文件", null, openVault, importMarkdownItem, refreshVaultItem, createFolderItem,
-                removeNoteItem, restoreNoteItem);
-        vaultMenu.setId("vault-menu");
-        var example = command("打开示例", "example-button", () -> openFile(SAMPLE_NOTE));
-        var create = command("新建笔记", "new-button", () -> chooseNewNote(false));
-        var createPaper = command("新建 Paper", "new-paper-button", () -> chooseNewNote(true));
+        workspace = buildWorkspace();
+        graph = new NoteGraphView(this::openNote, () -> showHelp(HelpWindow.Topic.GRAPH), this::showWorkspace);
+        graphButton = command("笔记图谱", "graph-button", this::toggleGraph);
         renameButton = command("重命名", "rename-button", this::chooseRename);
-        renameButton.setDisable(true);
-        graphButton = command("图谱", "graph-button", this::toggleGraph);
-        graphButton.setDisable(true);
-        var readingItem = new MenuItem("总结当前材料");
-        readingItem.setOnAction(event -> openAI(false));
-        extractItem = new MenuItem("提取论文信息");
-        extractItem.setOnAction(event -> openAI(true));
-        var completeFormula = new MenuItem("公式补全");
-        completeFormula.setOnAction(event -> openFormulaCompletion());
-        completeFormula.setAccelerator(new KeyCodeCombination(KeyCode.SLASH, KeyCombination.ALT_DOWN));
-        var writingItem = new MenuItem("智能整理");
-        writingItem.setOnAction(event -> openAI(false, true));
-        aiMenu = new MenuButton("AI", null, readingItem, extractItem, completeFormula, writingItem);
-        aiMenu.setId("ai-menu");
-        aiMenu.setTooltip(new Tooltip("Alt+/ 将当前公式发给已配置的 AI，不附加正文"));
-        aiMenu.setDisable(true);
-        var insertImage = new MenuItem("插入图片");
-        insertImage.setOnAction(event -> chooseImage());
-        var export = new MenuItem("导出单篇分享包");
-        export.setOnAction(event -> chooseShare());
-        var imageHelp = new MenuItem("图片分享帮助");
-        imageHelp.setId("image-help");
-        imageHelp.setOnAction(event -> showHelp(HelpWindow.Topic.IMAGES));
-        imageMenu = new MenuButton("插入", null, insertImage, export);
-        imageMenu.setId("image-menu");
-        imageMenu.setDisable(true);
+        updateRelationshipControls();
         saveButton = button("保存", "save-button", this::saveCurrentNote);
         saveButton.getStyleClass().add("primary");
         saveButton.setDisable(true);
-        var help = command("帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START));
-        var configureAI = new MenuItem("AI 设置");
-        configureAI.setOnAction(event -> profile.edit(stage));
-        var settings = new MenuButton("工具", null, configureAI);
-        settings.setId("settings-menu");
-        vaultMenu.getItems().addAll(0, List.of(create, createPaper, open));
         var save = command("保存", "save-item", this::saveCurrentNote);
         save.disableProperty().bind(saveButton.disableProperty());
-        vaultMenu.getItems().add(save);
-        var edit = new MenuButton("编辑", null, command("撤销", "undo", () -> editor.undo()),
-                command("重做", "redo", () -> editor.redo()), command("剪切", "cut", () -> editor.cut()),
-                command("复制", "copy", () -> editor.copy()), command("粘贴", "paste", () -> editor.paste()), renameButton);
-        var display = new MenuButton("视图", null, command("显示或隐藏笔记栏", "sidebar", this::toggleLibrary),
-                command("引用此笔记", "references", () -> backlinks.setExpanded(!backlinks.isExpanded())), graphButton);
-        var helpMenu = new MenuButton("帮助", null, help, example, imageHelp);
-        var toolbar = new HBox(1, vaultMenu, edit, imageMenu, display, aiMenu, settings, helpMenu);
+        var manage = new Menu("笔记库管理", null, createFolderItem, refreshVaultItem, removeNoteItem, restoreNoteItem);
+        var export = command("导出单篇分享包", "export-share", this::chooseShare);
+        export.disableProperty().bind(editor.editableProperty().not());
+        var files = new MenuButton("文件", null,
+                command("新建笔记", "new-button", () -> chooseNewNote(false)),
+                command("新建论文笔记", "new-paper-button", () -> chooseNewNote(true)),
+                open, openVault, new SeparatorMenuItem(), save, renameButton, importMarkdownItem, export, manage);
+        files.setId("vault-menu");
+
+        var edit = new MenuButton("编辑", null, actions.editing());
+        edit.getItems().add(actions.findCommand());
+        var format = new MenuButton("格式", null, actions.formatting());
+        var insert = new MenuButton("插入", null, actions.templates(this::chooseImage));
+        insert.setId("image-menu");
+        var hidden = Bindings.createBooleanBinding(() -> editor.getScene() == null, editor.sceneProperty());
+        for (var menu : List.of(edit, format, insert)) {
+            menu.disableProperty().bind(editor.editableProperty().not().or(hidden));
+            menu.getItems().forEach(item -> item.disableProperty().bind(menu.disableProperty()));
+        }
+        var display = new MenuButton("视图", null,
+                command("显示或隐藏笔记栏", "sidebar", this::toggleLibrary),
+                command("引用此笔记", "references", this::toggleReferences), graphButton, new SeparatorMenuItem(),
+                command("仅编辑", "editor-only", () -> showPanes(editorPane)),
+                command("仅预览", "preview-only", () -> showPanes(previewPane)),
+                command("双栏", "dual", () -> showPanes(editorPane, previewPane)));
+        var complete = command("公式补全", "ai-formula", this::openFormulaCompletion);
+        complete.setAccelerator(new KeyCodeCombination(KeyCode.SLASH, KeyCombination.ALT_DOWN));
+        complete.disableProperty().bind(insert.disableProperty());
+        extractItem = command("论文信息提取", "ai-paper", () -> openAI(true, false));
+        extractItem.setDisable(true);
+        var summary = command("笔记总结", "ai-summary-item", () -> openAI(false, false));
+        var writing = command("智能整理", "ai-writing", () -> openAI(false, true));
+        for (var item : List.of(summary, writing)) item.disableProperty().bind(editor.editableProperty().not());
+        var ai = new MenuButton("AI", null, summary, extractItem, complete, writing, new SeparatorMenuItem(),
+                command("AI 设置", "ai-settings", () -> profile.edit(stage)));
+        ai.setId("ai-menu");
+        var help = new MenuButton("帮助", null,
+                command("使用帮助", "help-button", () -> showHelp(HelpWindow.Topic.QUICK_START)),
+                command("打开示例", "example-button", () -> openFile(SAMPLE_NOTE)));
+        var toolbar = new HBox(1, files, edit, format, insert, display, ai, help);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.getStyleClass().add("toolbar");
 
@@ -281,8 +279,6 @@ public final class LinkNoteApp extends Application {
         status = new Label("未打开笔记");
         status.setId("save-status");
         status.getStyleClass().add("status");
-        workspace = buildWorkspace();
-        graph = new NoteGraphView(this::openNote, () -> showHelp(HelpWindow.Topic.GRAPH));
         var toggle = button("笔记栏", "sidebar-toggle", this::toggleLibrary);
         toggle.setTooltip(new Tooltip("显示或隐藏笔记栏"));
         var count = new Label();
@@ -299,6 +295,22 @@ public final class LinkNoteApp extends Application {
     private VBox library;
     private double libraryWidth = .19;
 
+    private void showPanes(Node... visible) {
+        if (repository == null) return;
+        if (view.getCenter() == graph) showWorkspace();
+        if (panes.getItems().equals(List.of(visible))) return;
+        if (panes.getItems().size() == 2) splitPosition = panes.getDividerPositions()[0];
+        panes.getItems().setAll(visible);
+        if (visible.length == 2) panes.setDividerPositions(splitPosition);
+        visible[0].requestFocus();
+    }
+
+    private void toggleReferences() {
+        if (repository == null) return;
+        if (preview.getScene() == null) showPanes(editorPane, previewPane);
+        backlinks.setExpanded(!backlinks.isExpanded());
+    }
+
     private void toggleLibrary() {
         if (columns.getItems().contains(library)) {
             libraryWidth = columns.getDividerPositions()[0];
@@ -307,13 +319,6 @@ public final class LinkNoteApp extends Application {
             columns.getItems().add(0, library);
             columns.setDividerPositions(libraryWidth);
         }
-    }
-
-    private MenuItem command(String caption, String id, Runnable action) {
-        var item = new MenuItem(caption);
-        item.setId(id);
-        item.setOnAction(event -> action.run());
-        return item;
     }
 
     private Node buildWorkspace() {
@@ -413,14 +418,15 @@ public final class LinkNoteApp extends Application {
         title.setId("note-title");
         title.setPromptText("笔记标题");
         title.setEditable(false);
-        title.setTooltip(new Tooltip("用「编辑 → 重命名」修改笔记标题或文件名。"));
+        title.setTooltip(new Tooltip("用「文件 → 重命名」修改笔记标题或文件名。"));
         title.getStyleClass().add("note-title");
         editor = new TextArea();
         editor.setId("note-editor");
+        editor.setEditable(false);
         editor.setWrapText(true);
         editor.setPromptText("在这里编写 Markdown");
-        codeCompletion = new CodeEditorCompletion(editor);
-        var editorPane = new VBox(editor);
+        actions = new EditorActions(editor, markdown);
+        editorPane = new VBox(actions.findBar(), editor);
         editorPane.setMinWidth(245);
         VBox.setVgrow(editor, Priority.ALWAYS);
 
@@ -440,13 +446,13 @@ public final class LinkNoteApp extends Application {
         backlinks.setAnimated(false);
         backlinks.setExpanded(false);
         backlinks.setMaxHeight(Region.USE_PREF_SIZE);
-        var previewPane = new BorderPane(preview, null, null, backlinks, null);
+        previewPane = new BorderPane(preview, null, null, backlinks, null);
         previewPane.setMinWidth(245);
-        var split = new SplitPane(editorPane, previewPane);
-        split.setDividerPositions(.5);
+        panes.getItems().setAll(editorPane, previewPane);
+        panes.setDividerPositions(splitPosition);
         title.textProperty().addListener((o, from, to) -> stage.setTitle(to.isBlank() ? "LinkNote" : to + " — LinkNote"));
         library.getChildren().add(title);
-        columns.getItems().setAll(library, split);
+        columns.getItems().setAll(library, panes);
         SplitPane.setResizableWithParent(library, false);
         columns.setDividerPositions(libraryWidth);
         return columns;
@@ -493,17 +499,12 @@ public final class LinkNoteApp extends Application {
                 status.setText("已导入 · " + result.note().path().getFileName());
             }
         } catch (IOException failure) {
-            showMessage("无法导入 Markdown", file + "\n\n" + failure.getMessage());
+            dialogs.message("无法导入 Markdown", file + "\n\n" + failure.getMessage());
         }
     }
 
     private boolean confirmMarkdownImport(MarkdownNoteRepository.ImportPlan plan) {
         var note = plan.note();
-        var confirm = new ButtonType("确认导入", ButtonBar.ButtonData.OK_DONE);
-        var dialog = new Alert(Alert.AlertType.CONFIRMATION, "", confirm, ButtonType.CANCEL);
-        dialog.initOwner(stage);
-        dialog.setHeaderText("导入预检 · " + note.title());
-        dialog.setResizable(true);
         var details = new Label("源文件 · " + plan.source() + "\n保存到 · " + note.path()
                 + "\n笔记类型 · " + (note.isPaper() ? "Paper" : "Note") + "\nUUID · " + note.id()
                 + (plan.addedFields().isEmpty() ? "\n沿用现有字段" : "\n补齐字段 · " + String.join("、", plan.addedFields())));
@@ -522,8 +523,7 @@ public final class LinkNoteApp extends Application {
             hint.setWrapText(true);
             panel.getChildren().add(hint);
         }
-        dialog.getDialogPane().setContent(panel);
-        return dialog.showAndWait().orElse(ButtonType.CANCEL) == confirm;
+        return dialogs.confirm("导入预检 · " + note.title(), panel, "确认导入", false);
     }
 
     private void chooseVault() {
@@ -549,7 +549,7 @@ public final class LinkNoteApp extends Application {
                 showFolder(next, scan, scan.notes().stream().findFirst().orElse(null));
             }
         } catch (IOException failure) {
-            showMessage("无法打开笔记库", failure.getMessage());
+            dialogs.message("无法打开笔记库", failure.getMessage());
         }
     }
 
@@ -588,17 +588,19 @@ public final class LinkNoteApp extends Application {
                 showFolder(repository, scan, selected);
             }
         } catch (IOException failure) {
-            showMessage("无法刷新笔记库", failure.getMessage());
+            dialogs.message("无法刷新笔记库", failure.getMessage());
         }
     }
 
     private void chooseNewFolder() {
-        var dialog = new TextInputDialog();
-        dialog.initOwner(stage);
-        dialog.setTitle("新建文件夹");
-        dialog.setHeaderText("在「" + selectedFolder.getFileName() + "」下新建文件夹");
-        dialog.setContentText("文件夹名称");
-        dialog.showAndWait().ifPresent(name -> {
+        dialogs.input("新建文件夹", "文件夹名称", name -> {
+            try {
+                repository.folderDestination(selectedFolder, name);
+                return "";
+            } catch (IOException invalid) {
+                return invalid.getMessage();
+            }
+        }).ifPresent(name -> {
             try {
                 selectedFolder = repository.createFolder(selectedFolder, name);
                 var updated = new ArrayList<>(folders);
@@ -606,7 +608,7 @@ public final class LinkNoteApp extends Application {
                 folders = updated.stream().sorted().toList();
                 refreshVaultTree(selectedFolder);
             } catch (IOException failure) {
-                showMessage("无法新建文件夹", failure.getMessage());
+                dialogs.message("无法新建文件夹", failure.getMessage());
             }
         });
     }
@@ -618,28 +620,22 @@ public final class LinkNoteApp extends Application {
         var note = currentNote;
         var references = linkIndex.backlinks(note).stream()
                 .map(source -> repository.root().relativize(source.path()).toString()).toList();
-        var remove = new ButtonType("移入恢复区", ButtonBar.ButtonData.OK_DONE);
-        var prompt = new Alert(Alert.AlertType.CONFIRMATION, "原文件将移入本笔记库的恢复区。\n"
+        if (!dialogs.confirm("删除「" + note.title() + "」", "原文件将移入本笔记库的恢复区。\n"
                 + (references.isEmpty() ? "当前没有来自其他笔记的引用。"
-                : "下列笔记中的引用将失效：\n" + String.join("\n", references)), remove, ButtonType.CANCEL);
-        prompt.initOwner(stage);
-        prompt.setHeaderText("删除「" + note.title() + "」");
-        prompt.setResizable(true);
-        if (prompt.showAndWait().orElse(ButtonType.CANCEL) != remove) {
+                : "下列笔记中的引用将失效：\n" + String.join("\n", references)), "移入恢复区")) {
             return;
         }
         try {
             new DeletedNotes(repository).moveToRecovery(note);
         } catch (IOException failure) {
-            showMessage("无法删除笔记", failure.getMessage());
+            dialogs.message("无法删除笔记", failure.getMessage());
             return;
         }
         savedNotes = savedNotes.stream().filter(item -> !item.id().equals(note.id())).toList();
         rebuildLinks();
         selectedFolder = note.path().getParent();
         displayNote(null);
-        refreshVaultTree(selectedFolder);
-        refreshNoteList();
+        refreshLists(selectedFolder);
         if (!indexStale) {
             status.setText("已移入恢复区 · " + note.path().getFileName());
         }
@@ -653,21 +649,17 @@ public final class LinkNoteApp extends Application {
             var recovery = new DeletedNotes(repository);
             var entries = recovery.list();
             if (entries.isEmpty()) {
-                showMessage("没有待恢复的笔记", "从该笔记库删除的文件会出现在这里。");
+                dialogs.message("没有待恢复的笔记", "从该笔记库删除的文件会出现在这里。");
                 return;
             }
-            var dialog = new ChoiceDialog<>(entries.getFirst(), entries);
-            dialog.initOwner(stage);
-            dialog.setTitle("恢复已删除笔记");
-            dialog.setHeaderText("选择要恢复到原位置的笔记");
-            var entry = dialog.showAndWait();
+            var entry = dialogs.restore(entries);
             if (entry.isPresent()) {
                 var restored = recovery.restore(entry.get());
                 replaceListedNote(restored);
                 displayNote(restored);
             }
         } catch (IOException failure) {
-            showMessage("无法恢复笔记", failure.getMessage());
+            dialogs.message("无法恢复笔记", failure.getMessage());
         }
     }
 
@@ -691,7 +683,7 @@ public final class LinkNoteApp extends Application {
             editor.replaceSelection(reference);
             editor.requestFocus();
         } catch (IOException failure) {
-            showMessage("无法插入图片", failure.getMessage());
+            dialogs.message("无法插入图片", failure.getMessage());
         }
     }
 
@@ -721,7 +713,7 @@ public final class LinkNoteApp extends Application {
             status.setText("已导出 " + result.file().getFileName() + " · " + result.images() + " 张图片");
             status.setTooltip(new Tooltip(result.file().toString()));
         } catch (IOException failure) {
-            showMessage("无法导出分享包", failure.getMessage());
+            dialogs.message("无法导出分享包", failure.getMessage());
         }
     }
 
@@ -729,12 +721,8 @@ public final class LinkNoteApp extends Application {
         if (!isDirty()) {
             return true;
         }
-        var save = new ButtonType("保存并导出", ButtonBar.ButtonData.YES);
-        var prompt = new Alert(Alert.AlertType.CONFIRMATION, "分享包使用已保存的笔记。请先保存当前草稿。",
-                save, ButtonType.CANCEL);
-        prompt.initOwner(stage);
-        prompt.setHeaderText(currentNote.title());
-        return prompt.showAndWait().orElse(ButtonType.CANCEL) == save && saveCurrentNote();
+        return dialogs.confirm(currentNote.title(), "分享包使用已保存的笔记。请先保存当前草稿。", "保存并导出")
+                && saveCurrentNote();
     }
 
     // Also used by the window test after it supplies a file choice.
@@ -758,23 +746,24 @@ public final class LinkNoteApp extends Application {
             }
             showFolder(next, scan, note.get());
         } catch (IOException exception) {
-            showMessage("无法打开 Markdown 文件", exception.getMessage());
+            dialogs.message("无法打开 Markdown 文件", exception.getMessage());
         }
     }
 
     private void chooseNewNote(boolean paper) {
-        var dialog = new TextInputDialog();
-        dialog.initOwner(stage);
-        dialog.setTitle(paper ? "新建 Paper" : "新建笔记");
-        dialog.setHeaderText(paper ? "新建论文阅读笔记" : "新建 Markdown 笔记");
-        dialog.setContentText("笔记标题");
-        var result = dialog.showAndWait();
-        if (result.isEmpty()) {
-            return;
-        }
         Path directory = repository == null ? chooseNewNoteFolder() : selectedFolder;
-        if (directory != null) {
-            createNote(directory, result.get(), paper);
+        if (directory == null) return;
+        dialogs.input(paper ? "新建论文笔记" : "新建笔记", "笔记标题", title -> titleError(title, null))
+                .ifPresent(title -> createNote(directory, title, paper));
+    }
+
+    private String titleError(String name, Note original) {
+        try {
+            String title = MarkdownNoteRepository.validTitle(name);
+            if (original != null && title.equals(original.title())) return "";
+            return savedNotes.stream().anyMatch(note -> note.title().equals(title)) ? "笔记库中已有同名笔记" : "";
+        } catch (IOException invalid) {
+            return invalid.getMessage();
         }
     }
 
@@ -802,7 +791,7 @@ public final class LinkNoteApp extends Application {
             }
             editor.requestFocus();
         } catch (IOException exception) {
-            showMessage("无法新建笔记", exception.getMessage());
+            dialogs.message("无法新建笔记", exception.getMessage());
         }
     }
 
@@ -815,32 +804,24 @@ public final class LinkNoteApp extends Application {
         String filename = currentNote.path().getFileName().toString();
         var newStem = new TextField(filename.substring(0, filename.length() - 3));
         newStem.setId("rename-filename");
-        var fields = new GridPane(10, 10);
-        fields.addRow(0, new Label("笔记标题"), newTitle);
-        fields.addRow(1, new Label("文件名"), new HBox(5, newStem, new Label(".md")));
-        var form = new Dialog<ButtonType>();
-        form.initOwner(stage);
-        form.setTitle("重命名笔记");
-        form.setHeaderText("修改标题或文件名");
-        form.getDialogPane().setContent(fields);
-        var inspect = new ButtonType("查看影响", ButtonBar.ButtonData.OK_DONE);
-        form.getDialogPane().getButtonTypes().addAll(inspect, ButtonType.CANCEL);
-        if (form.showAndWait().orElse(ButtonType.CANCEL) != inspect) {
-            return;
-        }
+        if (!dialogs.form("重命名笔记", "查看影响", newTitle, "笔记标题", name -> titleError(name, currentNote),
+                newStem, stem -> {
+                    try {
+                        repository.renameDestination(currentNote, stem);
+                        return "";
+                    } catch (IOException invalid) {
+                        return invalid.getMessage();
+                    }
+                })) return;
 
         var renamer = new NoteRenameService(repository, markdown::wikiReferences);
         NoteRenameService.Plan plan;
         try {
             plan = renamer.prepare(currentNote, newTitle.getText(), newStem.getText());
         } catch (IOException failure) {
-            showMessage("无法生成重命名清单", failure.getMessage());
+            dialogs.message("无法生成重命名清单", failure.getMessage());
             return;
         }
-        var apply = new ButtonType("重命名", ButtonBar.ButtonData.OK_DONE);
-        var confirmation = new Alert(Alert.AlertType.CONFIRMATION, "", apply, ButtonType.CANCEL);
-        confirmation.initOwner(stage);
-        confirmation.setHeaderText("确认重命名");
         var change = new Label(filename + " → " + plan.renamed().path().getFileName() + "\n" + plan.renamed().title());
         change.setWrapText(true);
         var files = new ListView<>(javafx.collections.FXCollections.observableArrayList(
@@ -852,17 +833,13 @@ public final class LinkNoteApp extends Application {
             notice.setWrapText(true);
             details.getChildren().add(notice);
         }
-        confirmation.getDialogPane().setContent(details);
-        confirmation.setResizable(true);
-        if (confirmation.showAndWait().orElse(ButtonType.CANCEL) != apply) {
-            return;
-        }
+        if (!dialogs.confirm("确认重命名", details, "重命名", true)) return;
 
         try {
             renamer.commit(plan);
         } catch (IOException failure) {
             refreshAfterRenameFailure(renamer);
-            showMessage("重命名已停止", failure.getMessage());
+            dialogs.message("重命名已停止", failure.getMessage());
             return;
         }
         try {
@@ -872,7 +849,7 @@ public final class LinkNoteApp extends Application {
             }
         } catch (IOException failure) {
             blockFolder("已重命名，请重新打开新文件以刷新目录。");
-            showMessage("已重命名，目录待刷新", plan.renamed().path() + "\n" + failure.getMessage());
+            dialogs.message("已重命名，目录待刷新", plan.renamed().path() + "\n" + failure.getMessage());
         }
     }
 
@@ -886,11 +863,7 @@ public final class LinkNoteApp extends Application {
             blockFolder("发现未完成的重命名，请重新打开此目录中的文件并恢复。");
         }
         var recover = new ButtonType("尝试恢复", ButtonBar.ButtonData.OK_DONE);
-        var prompt = new Alert(Alert.AlertType.CONFIRMATION, "恢复会核对磁盘文件与备份的版本。\n" + next.root(),
-                recover, ButtonType.CANCEL);
-        prompt.initOwner(stage);
-        prompt.setHeaderText("发现未完成的重命名");
-        if (prompt.showAndWait().orElse(ButtonType.CANCEL) != recover) {
+        if (!dialogs.confirm("发现未完成的重命名", "恢复会核对磁盘文件与备份的版本。\n" + next.root(), "尝试恢复")) {
             return false;
         }
         renamer.recoverPending();
@@ -918,17 +891,12 @@ public final class LinkNoteApp extends Application {
 
     private void blockFolder(String message) {
         folderBlocked = true;
-        aiMenu.setDisable(true);
-        imageMenu.setDisable(true);
+        extractItem.setDisable(true);
         notifyAIOfChange();
         showWorkspace();
-        renameButton.setDisable(true);
-        graphButton.setDisable(true);
+        updateRelationshipControls();
         vaultTree.setDisable(true);
         createFolderItem.setDisable(true);
-        removeNoteItem.setDisable(true);
-        restoreNoteItem.setDisable(true);
-        importMarkdownItem.setDisable(true);
         saveButton.setDisable(true);
         notes.setDisable(true);
         searchField.setDisable(true);
@@ -965,8 +933,7 @@ public final class LinkNoteApp extends Application {
         showWorkspace();
         rebuildLinks();
         displayNote(selected);
-        refreshVaultTree(selected == null ? selectedFolder : selected.path());
-        refreshNoteList();
+        refreshLists(selected == null ? selectedFolder : selected.path());
     }
 
     private void showScanSummary(List<String> problems) {
@@ -974,6 +941,11 @@ public final class LinkNoteApp extends Application {
         String folder = directory.getFileName() == null ? directory.toString() : directory.getFileName().toString();
         folderLabel.setText(problems.isEmpty() ? folder : folder + " · " + problems.size() + " 篇未载入");
         folderLabel.setTooltip(new Tooltip(directory + (problems.isEmpty() ? "" : "\n" + String.join("\n", problems))));
+    }
+
+    private void refreshLists(Path selection) {
+        refreshVaultTree(selection);
+        refreshNoteList();
     }
 
     private void refreshVaultTree(Path selection) {
@@ -1009,20 +981,19 @@ public final class LinkNoteApp extends Application {
         } catch (IOException exception) {
             selectCurrent();
             vaultTree.select(currentNote == null ? selectedFolder : currentNote.path());
-            showMessage("无法打开笔记", exception.getMessage());
+            dialogs.message("无法打开笔记", exception.getMessage());
         }
     }
 
     private void displayNote(Note note) {
         previewDelay.stop();
-        codeCompletion.dismiss();
+        actions.dismiss();
 
         currentNote = note;
         editRevision++;
         boolean hasNote = note != null;
         editor.setEditable(hasNote);
-        aiMenu.setDisable(!hasNote);
-        imageMenu.setDisable(!hasNote);
+        actions.findBar().setVisible(false);
         extractItem.setDisable(!hasNote || !note.isPaper());
         if (hasNote) {
             selectedFolder = note.path().getParent();
@@ -1110,7 +1081,7 @@ public final class LinkNoteApp extends Application {
             return false;
         } catch (IOException exception) {
             status.setText("保存失败，草稿仍在编辑区");
-            showMessage("保存失败", exception.getMessage());
+            dialogs.message("保存失败", exception.getMessage());
             return false;
         }
     }
@@ -1119,12 +1090,9 @@ public final class LinkNoteApp extends Application {
         status.setText("保存失败，草稿仍在编辑区");
         var reload = new ButtonType("重新加载磁盘版", ButtonBar.ButtonData.NO);
         var copy = new ButtonType("另存草稿副本", ButtonBar.ButtonData.YES);
-        var keep = new ButtonType("确定", ButtonBar.ButtonData.CANCEL_CLOSE);
-        var dialog = new Alert(Alert.AlertType.WARNING,
-                conflict.getMessage() + "\n重新加载会放弃草稿，另存会在原文件夹生成一篇新笔记。", reload, copy, keep);
-        dialog.initOwner(stage);
-        dialog.setHeaderText("保存失败");
-        var choice = dialog.showAndWait().orElse(keep);
+        var keep = new ButtonType("保留草稿", ButtonBar.ButtonData.CANCEL_CLOSE);
+        var choice = dialogs.choose("保存失败", conflict.getMessage()
+                + "\n重新加载会放弃草稿，另存会在原文件夹生成一篇新笔记。", keep, reload, copy);
         try {
             if (choice == copy) {
                 var scan = repository.scanWorkspace();
@@ -1137,7 +1105,7 @@ public final class LinkNoteApp extends Application {
                 showFolder(repository, scan, disk);
             }
         } catch (IOException failure) {
-            showMessage("无法处理保存冲突", failure.getMessage());
+            dialogs.message("无法处理保存冲突", failure.getMessage());
         }
     }
 
@@ -1172,10 +1140,6 @@ public final class LinkNoteApp extends Application {
             helpWindow = new HelpWindow(stage);
         }
         helpWindow.open(topic);
-    }
-
-    private void openAI(boolean paper) {
-        openAI(paper, false);
     }
 
     private void openAI(boolean paper, boolean writing) {
@@ -1232,14 +1196,15 @@ public final class LinkNoteApp extends Application {
         var selection = editor.getSelection();
         var target = markdown.mathTarget(document, selection.getStart(), selection.getEnd()).orElse(null);
         if (target == null) {
-            showMessage("请将光标放进公式", "将光标放在 $...$ 或 $$...$$ 内或紧邻定界符，也可选中单行数学表达式再按 Alt+/。");
+            dialogs.message("请将光标放进公式", "将光标放在 $...$ 或 $$...$$ 内或紧邻定界符，也可选中单行数学表达式再按 Alt+/。");
             return;
         }
         long location = formulaLocationRevision;
         var snapshot = NoteSnapshot.capture(vaultSession, currentNote, editRevision, document,
                 List.of(), selection.getStart(), selection.getEnd());
         java.util.function.BooleanSupplier valid = () -> matches(snapshot) && location == formulaLocationRevision;
-        var input = new AIPanel.FormulaInput(target.source(), target.nearby(), target.display(),
+        var input = new AIPanel.FormulaInput(target.source(),
+                (before, after) -> markdown.nearbyText(document, target, before, after), target.display(),
                 !document.substring(target.from(), target.to()).strip().endsWith("$"), latex -> {
             if (!valid.getAsBoolean() || !document.equals(editor.getText())
                     || !repository.read(currentNote.path()).fingerprint().equals(snapshot.diskFingerprint())) {
@@ -1278,8 +1243,7 @@ public final class LinkNoteApp extends Application {
         updated.sort(MarkdownNoteRepository.NOTE_ORDER);
         savedNotes = List.copyOf(updated);
         rebuildLinks();
-        refreshVaultTree(currentNote == null ? selectedFolder : currentNote.path());
-        refreshNoteList();
+        refreshLists(currentNote == null ? selectedFolder : currentNote.path());
     }
 
     private void rebuildLinks() {
@@ -1293,7 +1257,7 @@ public final class LinkNoteApp extends Application {
             catalog = null;
             linkIndex = null;
             indexStale = true;
-            status.setTooltip(new Tooltip("请从「笔记库 → 刷新笔记库」重建索引。"));
+            status.setTooltip(new Tooltip("请从「文件 → 笔记库管理 → 刷新笔记库」重建索引。"));
             showWorkspace();
         }
         updateRelationshipControls();
@@ -1312,8 +1276,7 @@ public final class LinkNoteApp extends Application {
             }
             showScanSummary(scan.problems());
             rebuildLinks();
-            refreshVaultTree(currentNote == null ? selectedFolder : currentNote.path());
-            refreshNoteList();
+            refreshLists(currentNote == null ? selectedFolder : currentNote.path());
             showBacklinks();
         } catch (IOException failure) {
             status.setTooltip(new Tooltip("无法重读笔记库：" + failure.getMessage()));
@@ -1322,7 +1285,7 @@ public final class LinkNoteApp extends Application {
     }
 
     private void updateRelationshipControls() {
-        boolean unavailable = folderBlocked || indexStale;
+        boolean unavailable = repository == null || folderBlocked || indexStale;
         graphButton.setDisable(unavailable);
         renameButton.setDisable(unavailable || currentNote == null);
         removeNoteItem.setDisable(unavailable || currentNote == null);
@@ -1349,7 +1312,8 @@ public final class LinkNoteApp extends Application {
         view.setCenter(workspace);
         workspace.applyCss();
         view.layout();
-        graphButton.setText("图谱");
+        graphButton.setText("笔记图谱");
+        if (editor.getScene() != null) editor.requestFocus();
     }
 
     private void showBacklinks() {
@@ -1377,10 +1341,7 @@ public final class LinkNoteApp extends Application {
         var save = new ButtonType("保存", ButtonBar.ButtonData.YES);
         var discard = new ButtonType("放弃修改", ButtonBar.ButtonData.NO);
         var cancel = new ButtonType("继续编辑", ButtonBar.ButtonData.CANCEL_CLOSE);
-        var prompt = new Alert(Alert.AlertType.CONFIRMATION, "当前笔记还有未保存的修改。", save, discard, cancel);
-        prompt.initOwner(stage);
-        prompt.setHeaderText(currentNote.title());
-        var choice = prompt.showAndWait().orElse(cancel);
+        var choice = dialogs.choose(currentNote.title(), "当前笔记还有未保存的修改。", cancel, discard, save);
         return choice == discard || (choice == save && saveCurrentNote());
     }
 
@@ -1395,23 +1356,14 @@ public final class LinkNoteApp extends Application {
             return;
         }
         if (indexStale) {
-            showMessage("索引待重建", "请从「笔记库 → 刷新笔记库」重建后再打开链接。");
+            dialogs.message("索引待重建", "请从「文件 → 笔记库管理 → 刷新笔记库」重建后再打开链接。");
             return;
         }
         var resolution = catalog.resolve(target);
         if (resolution.match() == NoteCatalog.Match.FOUND) {
             openNote(resolution.note());
         } else {
-            showMessage("无法打开链接", "请检查目标笔记标题或链接写法。\n\n[[" + target + "]]");
+            dialogs.message("无法打开链接", "请检查目标笔记标题或链接写法。\n\n[[" + target + "]]");
         }
-    }
-
-    private void showMessage(String heading, String details) {
-        var dialog = new Alert(Alert.AlertType.WARNING, details, ButtonType.OK);
-        dialog.initOwner(stage);
-        dialog.setTitle("LinkNote");
-        dialog.setHeaderText(heading);
-        dialog.setResizable(true);
-        dialog.showAndWait();
     }
 }

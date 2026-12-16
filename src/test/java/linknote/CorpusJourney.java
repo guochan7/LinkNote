@@ -23,7 +23,7 @@ class CorpusJourney {
     }
 
     @Test void corpus() throws Exception {
-        Path base = Path.of("target/cr07");
+        Path base = Path.of(System.getProperty("linknote.corpus", "target/cr07"));
         Platform.startup(() -> Platform.setImplicitExit(false));
         var stage = fx(() -> {
             web = new WebView();

@@ -82,3 +82,11 @@
 #note-editor .text, .text-area .text { -fx-font-smoothing-type: gray; }
 .ai-panel .titled-pane > .title { -fx-background-color: #f3f7ff; -fx-padding: 6 8; }
 .ai-panel .titled-pane > .content { -fx-background-color: white; -fx-border-color: #e2e8f0; }
+
+.dialog-pane { -fx-padding: 8; -fx-background-color: white; }
+.dialog-pane:header .header-panel { -fx-background-color: white; }
+.dialog-pane:header .header-panel .label { -fx-font-size: 17px; -fx-font-weight: bold; }
+.dialog-pane .field-error { -fx-text-fill: #ad3030; -fx-font-size: 12px; }
+.dialog-pane .danger { -fx-text-fill: #a02727; -fx-background-color: #fff0ee; }
+.find-bar { -fx-padding: 5; -fx-alignment: center-left; -fx-background-color: #f4f8ff; }
+.find-bar .button { -fx-padding: 4 7; }

@@ -12,6 +12,7 @@ import com.vladsch.flexmark.ast.Image;
 import com.vladsch.flexmark.ast.ImageRef;
 import com.vladsch.flexmark.ast.Paragraph;
 import com.vladsch.flexmark.ast.Text;
+import com.vladsch.flexmark.ext.gfm.strikethrough.StrikethroughExtension;
 import com.vladsch.flexmark.ext.tables.TableCell;
 import com.vladsch.flexmark.ext.tables.TablesExtension;
 import com.vladsch.flexmark.ext.wikilink.WikiImage;
@@ -44,10 +45,9 @@ import java.util.regex.Pattern;
 
 public final class MarkdownPreview {
     public record FormulaRange(int start, int end, boolean display) { }
-    public record FormulaContext(FormulaRange range, String nearby, String missingDelimiter) { }
+    public record FormulaContext(FormulaRange range, String missingDelimiter) { }
 
     private static final Pattern HTML_TAG = Pattern.compile("<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?=\\s|/?>)");
-    private static final Pattern SENTENCE_BREAK = Pattern.compile("[。！？!?\\n]|\\.(?=\\s|$)");
     private static final Set<String> VOID_TAGS = Set.of("area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr");
     private final Parser parser;
@@ -57,7 +57,7 @@ public final class MarkdownPreview {
 
     public MarkdownPreview() {
         options = new MutableDataSet()
-                .set(Parser.EXTENSIONS, List.of(WikiLinkExtension.create(), TablesExtension.create()))
+                .set(Parser.EXTENSIONS, List.of(WikiLinkExtension.create(), TablesExtension.create(), StrikethroughExtension.create()))
                 .set(WikiLinkExtension.IMAGE_LINKS, true)
                 .set(HtmlRenderer.ESCAPE_HTML, true)
                 .set(HtmlRenderer.DO_NOT_RENDER_LINKS, true);
@@ -136,11 +136,24 @@ public final class MarkdownPreview {
         return false;
     }
 
-    public Optional<FormulaRange> formulaAt(String markdown, int caret) {
-        return closedFormula(markdown, caret, 0).map(FormulaContext::range);
+    boolean insideMarkup(String text, int start, int end) {
+        for (Node node : parse(text).getDescendants()) {
+            if (node.getStartOffset() < end && start < node.getEndOffset()
+                    && (node instanceof MathSyntax.Formula || node instanceof Code || node instanceof TableCell
+                    || node instanceof WikiLink || node instanceof Link || node instanceof Image)) return true;
+        }
+        int line = text.lastIndexOf('\n', start - 1) + 1;
+        String prefix = text.substring(line, start);
+        return prefix.contains("$$") && prefix.indexOf("$$") == prefix.lastIndexOf("$$")
+                || prefix.chars().filter(ch -> ch == '$').count() % 2 != 0
+                || text.substring(0, start).lines().filter(s -> s.strip().equals("$$")).count() % 2 != 0;
     }
 
-    public record MathTarget(int from, int to, String source, boolean display, String nearby) {
+    public Optional<FormulaRange> formulaAt(String markdown, int caret) {
+        return closedFormula(markdown, caret).map(FormulaContext::range);
+    }
+
+    public record MathTarget(int from, int to, String source, boolean display) {
         public String wrapped(String latex) {
             String mark = display ? "$$" : "$";
             return mark + latex + mark;
@@ -159,7 +172,7 @@ public final class MarkdownPreview {
             if (node instanceof MathSyntax.Formula f) {
                 int from = f.getStartOffset(), to = f.getEndOffset();
                 if (start >= from && end <= to) {
-                    return Optional.of(new MathTarget(from, to, f.source.toString(), f.display, nearbyText(text, f, 400)));
+                    return Optional.of(new MathTarget(from, to, f.source.toString(), f.display));
                 }
                 if (start < to && end > from) return Optional.empty();
             }
@@ -169,20 +182,20 @@ public final class MarkdownPreview {
             if (selected.isBlank() || selected.contains("$") || selected.contains("\n")
                     || selected.contains("[[") || selected.indexOf(96) >= 0) return Optional.empty();
             String probe = text.substring(0, start) + "$x$" + text.substring(end);
-            return closedFormula(probe, start + 1, 400)
+            return closedFormula(probe, start + 1)
                     .filter(c -> c.range.start == start + 1)
-                    .map(c -> new MathTarget(start, end, selected, false, c.nearby));
+                    .map(c -> new MathTarget(start, end, selected, false));
         }
         int lineEnd = text.indexOf('\n', start);
         int limit = lineEnd < 0 ? text.length() : lineEnd;
-        return formulaContextAt(text, limit, 400)
+        return formulaContextAt(text, limit)
                 .filter(c -> !c.missingDelimiter.isEmpty() && start >= c.range.start - c.missingDelimiter.length())
                 .map(c -> new MathTarget(c.range.start - c.missingDelimiter.length(), c.range.end,
-                        text.substring(c.range.start, c.range.end), c.range.display, c.nearby));
+                        text.substring(c.range.start, c.range.end), c.range.display));
     }
 
-    public Optional<FormulaContext> formulaContextAt(String markdown, int caret, int maxNearby) {
-        var closed = closedFormula(markdown, caret, maxNearby);
+    public Optional<FormulaContext> formulaContextAt(String markdown, int caret) {
+        var closed = closedFormula(markdown, caret);
         if (closed.isPresent() || caret <= 0 || caret > markdown.length()
                 || caret < markdown.length() && "\r\n".indexOf(markdown.charAt(caret)) < 0) {
             return closed;
@@ -207,93 +220,47 @@ public final class MarkdownPreview {
         }
         String delimiter = display ? "$$" : "$";
         String probe = markdown.substring(0, caret) + "x" + delimiter + markdown.substring(caret);
-        return closedFormula(probe, caret, maxNearby)
+        return closedFormula(probe, caret)
                 .filter(c -> c.range.start == start && c.range.end == caret + 1 && c.range.display == display)
-                .map(c -> new FormulaContext(new FormulaRange(start, caret, display), c.nearby, delimiter));
+                .map(c -> new FormulaContext(new FormulaRange(start, caret, display), delimiter));
     }
 
-    private Optional<FormulaContext> closedFormula(String markdown, int caret, int maxNearby) {
+    private Optional<FormulaContext> closedFormula(String markdown, int caret) {
         for (var node : parse(markdown).getDescendants()) {
             if (node instanceof MathSyntax.Formula formula) {
                 int start = formula.source.getStartOffset();
                 int end = formula.source.getEndOffset();
                 if (caret >= start && caret <= end && markdown.substring(start, end).contentEquals(formula.source)) {
                     var range = new FormulaRange(start, end, formula.display);
-                    String nearby = maxNearby > 0 ? nearbyText(markdown, formula, maxNearby) : "";
-                    return Optional.of(new FormulaContext(range, nearby, ""));
+                    return Optional.of(new FormulaContext(range, ""));
                 }
             }
         }
         return Optional.empty();
     }
 
-    private static String nearbyText(String markdown, MathSyntax.Formula formula, int limit) {
-        Node container = formula.getParent();
-        while (container != null && !(container instanceof Paragraph || container instanceof TableCell)) {
-            container = container.getParent();
-        }
-        if (container == null) {
-            return "";
-        }
-        String left = markdown.substring(container.getStartOffset(), formula.getStartOffset()).stripTrailing();
-        String right = markdown.substring(formula.getEndOffset(), container.getEndOffset()).stripLeading();
-        if (formula.display) {
-            if (left.isEmpty() && container.getPrevious() instanceof Paragraph previous) {
-                left = previous.getChars().toString().strip();
-            }
-            if (right.isEmpty() && container.getNext() instanceof Paragraph next) {
-                right = next.getChars().toString().strip();
-            }
-        } else {
-            var match = SENTENCE_BREAK.matcher(left);
-            int sentenceStart = 0;
-            while (match.find()) {
-                sentenceStart = match.end();
-            }
-            left = left.substring(sentenceStart).strip();
-            match = SENTENCE_BREAK.matcher(right);
-            right = (match.find() ? right.substring(0, match.end()) : right).strip();
-        }
-        if (!formula.display) {
-            String preceding = markdown.substring(container.getStartOffset(), formula.getStartOffset()).stripTrailing();
-            String earlier = preceding.substring(0, preceding.length() - left.length());
-            if (container.getPrevious() instanceof Paragraph previous) {
-                earlier = previous.getChars() + "\n" + earlier;
-            }
-            var lines = earlier.split("\\R");
-            for (int i = lines.length - 1; i >= Math.max(0, lines.length - 3); i--) {
-                String value = lines[i].strip();
-                if (value.indexOf(96) < 0 && !value.contains("](") && value.matches(
-                        ".*(\\$[^$]+\\$|三角形|直角边|夹角|半径|直径|底边|质量|速度|表示|定义|设|其中|记为|令|代表|分子|分母|[a-zA-Z]\\s*[=为是]|(?i:\\bwhere\\b|\\blet\\b)).*")) {
-                    left = (value + "\n" + left).strip();
+    /** Only the current section, without the target itself or adjacent sections. */
+    public String nearbyText(String markdown, MathTarget target, int before, int after) {
+        int left = 0, right = markdown.length();
+        String heading = "";
+        for (var node = parse(markdown).getFirstChild(); node != null; node = node.getNext()) {
+            if (node instanceof Heading title) {
+                if (title.getStartOffset() >= target.to()) {
+                    right = title.getStartOffset();
+                    break;
+                }
+                if (title.getEndOffset() <= target.from()) {
+                    left = title.getEndOffset();
+                    heading = new TextCollectingVisitor().collectAndGetText(title).strip();
                 }
             }
         }
-        int leftBudget = right.isEmpty() ? limit : Math.max(limit * 2 / 3, limit - right.length() - 1);
-        int leftStart = Math.max(0, left.length() - leftBudget);
-        if (leftStart > 0 && leftStart < left.length() && Character.isLowSurrogate(left.charAt(leftStart))) {
-            leftStart++;
-        }
-        left = left.substring(leftStart).stripLeading();
-        int separator = left.isEmpty() || right.isEmpty() ? 0 : 1;
-        int rightEnd = Math.min(right.length(), Math.max(0, limit - left.length() - separator));
-        if (rightEnd > 0 && Character.isHighSurrogate(right.charAt(rightEnd - 1))) {
-            rightEnd--;
-        }
-        right = right.substring(0, rightEnd).stripTrailing();
-        String text = (left + (left.isEmpty() || right.isEmpty() ? "" : "\n") + right).strip();
-        Node block = container;
-        while (block.getParent() != null && !(block.getParent() instanceof Document)) {
-            block = block.getParent();
-        }
-        for (var before = block.getPrevious(); before != null; before = before.getPrevious()) {
-            if (before instanceof Heading heading) {
-                String title = new TextCollectingVisitor().collectAndGetText(heading).strip();
-                String withTitle = text.isEmpty() ? title : title + "\n" + text;
-                return withTitle.length() <= limit ? withTitle : text;
-            }
-        }
-        return text;
+        int start = markdown.offsetByCodePoints(target.from(),
+                -Math.min(before, markdown.codePointCount(left, target.from())));
+        int end = markdown.offsetByCodePoints(target.to(),
+                Math.min(after, markdown.codePointCount(target.to(), right)));
+        return String.join("\n", List.of(heading, markdown.substring(start, target.from()).strip(),
+                markdown.substring(target.to(), end).strip()).stream().filter(part -> !part.isEmpty()).toList());
     }
 
     private static boolean insideImage(com.vladsch.flexmark.util.ast.Node node) {
@@ -381,6 +348,8 @@ public final class MarkdownPreview {
                 .math-inline{display:inline;vertical-align:baseline;overflow:visible}
                 .math-inline .katex{font-size:1.06em;white-space:normal}
                 .math-inline .base{white-space:nowrap}
+                /* WebKit can clip the last device pixel at fractional .fbox coordinates. */
+                .katex .fbox{overflow:visible}
                 .math-error{color:#9d4028}
                 .katex-display{margin:0}
                 .math-display .katex-display>.katex{width:max-content;min-width:100%%;text-align:center}
